@@ -1,3 +1,8 @@
+## [0.2.3] — Development preview
+
+- Consolidate preview, PNG, video, batch and shared toast notifications into a status area above the control tabs. Active operations take priority over preview stats.
+- Remove separate PNG and video status displays; preserve batch per-file results and existing dialogs. UI testing pending.
+
 ## [0.2.2] — Development preview
 
 - Move preview status and quality progress outside the image into a fixed-height strip.
