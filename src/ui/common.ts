@@ -327,30 +327,49 @@ export const XFORM_COLORS = [
   '#e6d735', '#54d7ff', '#ff7070', '#70ffb0', '#d0a0ff', '#ffd070',
 ];
 
-/** A transient message over the canvas (saves, exports, errors). Errors stay longer; newer ones stack below. */
-export function toast(message: string, kind: 'info' | 'error' = 'info', ms = kind === 'error' ? 9000 : 4500): void {
-  let box = document.querySelector('.toasts') as HTMLElement | null;
-  if (!box) { box = el('div', 'toasts'); document.getElementById('app')?.append(box); }
-  const t = el('div', 'toast' + (kind === 'error' ? ' error' : ''), message);
-  t.title = 'click to dismiss';
-  const remove = () => { t.classList.add('out'); setTimeout(() => t.remove(), 250); };
-  t.onclick = remove;
-  box.append(t);
-  setTimeout(remove, ms);
+type StatusEntry = { text: string; fraction?: number; cancel?: () => void; error?: boolean };
+let previewEntry: StatusEntry = { text: '—', fraction: 0 };
+let notice: StatusEntry | null = null;
+let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+const activeStatuses = new Map<symbol, StatusEntry>();
+let drawStatus = () => {};
+export function mountStatus(root: HTMLElement) {
+  const line = el('div', 'shared-status-line');
+  const message = el('span', 'shared-status-message');
+  const cancel = el('button', '', 'Cancel');
+  const bar = el('progress'); bar.max = 1;
+  bar.setAttribute('aria-label', 'Operation progress');
+  line.append(message, cancel); root.append(line, bar);
+  drawStatus = () => {
+    const entries = Array.from(activeStatuses.values());
+    const entry = entries[entries.length - 1] ?? notice ?? previewEntry;
+    message.textContent = entry.text; message.title = entry.text;
+    root.classList.toggle('error', !!entry.error);
+    cancel.hidden = !entry.cancel; cancel.onclick = entry.cancel ?? null;
+    if (entry.fraction === undefined) {
+      if (entries.length) bar.removeAttribute('value'); else bar.value = 0;
+    } else bar.value = Math.min(1, Math.max(0, entry.fraction));
+  };
+  drawStatus();
 }
-
-/** A toast that stays until closed, for work in progress; `set` replaces its text (tile 3/12, saving…). */
-export function progressToast(message: string): { set: (text: string) => void; close: () => void } {
-  let box = document.querySelector('.toasts') as HTMLElement | null;
-  if (!box) { box = el('div', 'toasts'); document.getElementById('app')?.append(box); }
-  const t = el('div', 'toast busy', message);
-  box.append(t);
+export function setPreviewStatus(text: string, fraction = 0) {
+  previewEntry = { text, fraction }; drawStatus();
+}
+export function toast(message: string, kind: 'info' | 'error' = 'info', ms = kind === 'error' ? 9000 : 4500): void {
+  clearTimeout(noticeTimer);
+  notice = { text: message, error: kind === 'error' };
+  drawStatus();
+  noticeTimer = setTimeout(() => { notice = null; drawStatus(); }, ms);
+}
+export function progressToast(message: string, cancel?: () => void) {
+  const key = Symbol();
+  const entry: StatusEntry = { text: message, cancel };
+  activeStatuses.set(key, entry); drawStatus();
   return {
-    set: (text) => { t.textContent = text; },
-    close: () => { t.classList.add('out'); setTimeout(() => t.remove(), 250); },
+    set: (text: string, fraction?: number) => { entry.text = text; entry.fraction = fraction; drawStatus(); },
+    close: () => { activeStatuses.delete(key); drawStatus(); },
   };
 }
-
 
 // Standard disclosure controls for direct section headings, including rebuilt transform editors.
 export function installSectionDisclosures(root: HTMLElement, key: string) {

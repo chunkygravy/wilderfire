@@ -1,7 +1,7 @@
 // Right panel — Anim tab: keyframe timeline, morphing playback/scrub, and
 // offline WebM export via WebCodecs (VideoEncoder) + webm-muxer. Everything
 // stays client-side.
-import { App, el, slider } from './common';
+import { App, el, slider, progressToast, toast } from './common';
 import { renderVideo, videoFileExt, videoMime, VIDEO_SIZE_OPTIONS, VIDEO_QUALITY_OPTIONS, type VideoFormat } from './videoExport';
 import { cloneFlame, normalizeFlame } from '../core/flame';
 import { flameAt, sortKeys, type Keyframe, type Easing } from '../core/animate';
@@ -377,8 +377,6 @@ export function buildAnimPanel(app: App, root: HTMLElement, overlay: OverlayHand
   const exRow = el('div', 'btn-row');
   exRow.append(exBtn, fmtSel, sizeSel, exFpsSel, qSel);
   exSec.append(exRow);
-  const exStatus = el('div', 'hint', 'Rendered fully in your browser via WebCodecs.');
-  exSec.append(exStatus);
 
   root.append(kfSec, curveSec, pbSec, exSec);
 
@@ -519,16 +517,18 @@ export function buildAnimPanel(app: App, root: HTMLElement, overlay: OverlayHand
     renderer.exporting = true;
     exBtn.disabled = true;
     playBtn.disabled = true;
+    const busy = progressToast('Rendering animation…');
     try {
       const blob = await renderVideo(renderer, timeline()!, {
         fps, passes, format, size,
-        onFrame: (i, n) => { exStatus.textContent = `Rendering frame ${i}/${n}…`; },
-        onStatus: (t) => { exStatus.textContent = t; },
+        onFrame: (i, n) => { busy.set(`Rendering frame ${i}/${n}…`, i / Math.max(1,n)); },
+        onStatus: (t) => { busy.set(t); },
       });
-      exStatus.textContent = `Done — ${(blob.size / 1e6).toFixed(1)} MB${size ? `, ${size.w}×${size.h}` : ''} @ ${fps} fps.`;
-      if (target) await target.write(blob);
+      if (target) { busy.set('Saving video…', 1); await target.write(blob); }
+      toast(`Done — ${(blob.size / 1e6).toFixed(1)} MB${size ? `, ${size.w}×${size.h}` : ''} @ ${fps} fps.`);
       return blob;
     } finally {
+      busy.close();
       exporting = false;
       renderer.exporting = false;
       renderer.setFlame(savedFlame);
@@ -546,7 +546,7 @@ export function buildAnimPanel(app: App, root: HTMLElement, overlay: OverlayHand
 
   exBtn.onclick = () => {
     exportWebM().catch((e) => {
-      exStatus.textContent = '⚠ ' + (e as Error).message;
+      toast('⚠ ' + (e as Error).message, 'error');
     });
   };
 

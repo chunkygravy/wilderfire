@@ -2,7 +2,7 @@
 // Copyright © 2026 Andre Paquette. SPDX-License-Identifier: LGPL-2.1-or-later
 // See LICENSE and NOTICE.md (third-party material, notably JWildfire-derived code).
 import './style.css';
-import { App, el, openModal, installSectionDisclosures } from './ui/common';
+import { App, el, openModal, installSectionDisclosures, mountStatus, setPreviewStatus, toast } from './ui/common';
 import { FlameRenderer } from './gpu/renderer';
 import { PRESETS } from './core/presets';
 
@@ -178,7 +178,7 @@ async function boot() {
   const secondaryTools = el('div', 'toolbar-secondary');
   secondaryTools.append(shareBtn, saveBtn, libBtn, triBtn, themeBtn, aboutBtn);
   const secondaryRow = el('div', 'toolbar-secondary-row');
-  const versionLabel = el('span', 'build-version', 'v0.2.2');
+  const versionLabel = el('span', 'build-version', 'v0.2.3');
   const updateBtn = el('button', 'update-ready', '↻ Update');
   updateBtn.hidden = true;
   updateBtn.title = 'New version ready — reload WilderFire';
@@ -198,15 +198,11 @@ async function boot() {
   canvas.id = 'render';
   const overlayCanvas = el('canvas') as HTMLCanvasElement;
   overlayCanvas.id = 'overlay';
-  const status = el('div', 'statusbar', '—');
   const preview = el('div', 'preview-column');
-  const previewStatus = el('div', 'preview-status');
-  const previewProgress = el('progress');
-  previewProgress.max = 1; previewProgress.value = 0;
-  previewProgress.setAttribute('aria-label', 'Preview quality progress');
-  previewStatus.append(status, previewProgress);
+  const sharedStatus = el('div', 'shared-status');
+  mountStatus(sharedStatus);
   wrap.append(canvas, overlayCanvas);
-  preview.append(wrap, previewStatus);
+  preview.append(wrap);
 
   // Collapse handles: a slim strip on the inner edge of each pane that stays
   // visible when the pane is hidden, so it can always be brought back.
@@ -257,7 +253,7 @@ async function boot() {
     body.tabIndex = 0; // the scrolling element of the right pane: focusable so the keys scroll it
     bodies.push(body);
   });
-  right.append(tabs, ...bodies);
+  right.append(sharedStatus, tabs, ...bodies);
 
   // ---------- Renderer ----------
   const renderer = new FlameRenderer(canvas);
@@ -272,11 +268,11 @@ async function boot() {
     return;
   }
   try {
-    status.textContent = 'loading variations…';
+    setPreviewStatus('Loading variations…');
     await variationsReady;
-    status.textContent = '—';
+    setPreviewStatus('—');
   } catch (e) {
-    status.textContent = '⚠ variation registry failed to load — reload the page';
+    setPreviewStatus('⚠ variation registry failed to load — reload the page');
     console.error('Variation registry failed to load:', e);
   }
   // A share link (#f=…) carries a flame in the URL: it wins over the autosave and the first-visit sample.
@@ -323,15 +319,15 @@ async function boot() {
     overlay.sync();
   };
 
-  renderer.onError = (msg) => { status.textContent = '⚠ ' + msg; };
+  renderer.onError = (msg) => { toast('⚠ ' + msg, 'error'); };
   renderer.onFrame = (s) => {
     const mps = s.samplesPerSec / 1e6;
-    previewProgress.value = s.converged && !s.timedOut ? 1 : Math.min(1, Math.max(0, s.spp / Math.max(1, renderer.targetQuality)));
-    status.textContent =
+    const fraction = s.converged && !s.timedOut ? 1 : Math.min(1, Math.max(0, s.spp / Math.max(1, renderer.targetQuality)));
+    setPreviewStatus(
       `quality ${s.spp.toFixed(0)} spp` +
       (s.converged ? (s.timedOut ? ` · stopped after ${Math.round(s.elapsedS)} s` : ' · done') : s.paused ? ' · paused' : ` · ${mps.toFixed(0)} M iters/s`) +
       (s.budgetScale < 1 && !s.converged && !s.paused ? ` · budget ${Math.round(s.budgetScale * 100)}%` : '') +
-      ` · ${renderer.width}×${renderer.height}`;
+      ` · ${renderer.width}×${renderer.height}`, fraction);
   };
 
   // ---------- Panels ----------

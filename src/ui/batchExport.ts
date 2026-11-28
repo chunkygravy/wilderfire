@@ -3,7 +3,7 @@
 // a series of downloads. Jobs run one after another on the single renderer; the queue can
 // be cancelled between tiles.
 import { thumbSrc, type Thumb } from '../core/libraryStore';
-import { App, el, openModal } from './common';
+import { App, el, openModal, progressToast, toast } from './common';
 import { normalizeFlame, type Flame } from '../core/flame';
 import { listLibrary } from './library';
 import { pickDirectory, hasDirDialog, type DirTarget } from './saveFile';
@@ -202,24 +202,28 @@ export async function openBatchExport(app: App) {
     r.exporting = true;
     let ok = 0, failed = 0;
     const t0 = performance.now();
+    const busy = progressToast('Starting batch export…', () => abort?.abort());
+    let index = 0;
     try {
       for (const j of jobs) {
         if (abort.signal.aborted) { j.status.textContent = 'cancelled'; continue; }
+        const jobIndex = index++;
+        busy.set(`Batch ${jobIndex + 1}/${jobs.length}: ${fileNameOf(j)}`, jobIndex / jobs.length);
         j.status.textContent = 'rendering…';
         j.status.classList.add('busy');
         try {
           const blob = j.video
             ? await renderVideo(r, tl!, {
               ...j.video, signal: abort.signal,
-              onFrame: (i, n) => { j.status.textContent = `frame ${i}/${n}`; },
-              onStatus: (t) => { j.status.textContent = t; },
+              onFrame: (i, n) => { j.status.textContent = `frame ${i}/${n}`; busy.set(`Batch ${jobIndex + 1}/${jobs.length} · frame ${i}/${n}`, (jobIndex + i/Math.max(1,n))/jobs.length); },
+              onStatus: (t) => { j.status.textContent = t; busy.set(`Batch ${jobIndex + 1}/${jobs.length} · ${t}`); },
             })
             : await renderHiRes(r, j.flame!, {
               w: j.w, h: j.h, spp, transparent, signal: abort.signal,
               onTile: (d, n) => { j.status.textContent = n > 1 ? `tile ${d}/${n}` : 'rendering…'; },
-              onProgress: (f) => { j.status.textContent = `rendering ${Math.round(f * 100)} %`; },
+              onProgress: (f) => { j.status.textContent = `rendering ${Math.round(f * 100)} %`; busy.set(`Batch ${jobIndex + 1}/${jobs.length} · ${Math.round(f*100)}%`, (jobIndex+f)/jobs.length); },
             });
-          j.status.textContent = 'saving…';
+          j.status.textContent = 'saving…'; busy.set(`Batch ${jobIndex + 1}/${jobs.length} · saving`, (jobIndex+1)/jobs.length);
           await target.write(fileNameOf(j), blob);
           j.status.textContent = `✓ ${(blob.size / 1e6).toFixed(1)} MB`;
           j.done = true;
@@ -232,6 +236,7 @@ export async function openBatchExport(app: App) {
         summary.textContent = `${ok}/${jobs.length} saved${failed ? `, ${failed} failed` : ''}${target.kind === 'dir' ? ` → ${target.name}/` : ''} · ${((performance.now() - t0) / 1000).toFixed(0)} s`;
       }
     } finally {
+      busy.close(); toast(`Batch: ${ok}/${jobs.length} saved${failed ? `, ${failed} failed` : ''}`, failed ? 'error' : 'info');
       r.exporting = false;
       r.setFlame(app.flame);
       running = false;

@@ -1,5 +1,5 @@
 // Right panel — Render tab: camera, tonemap, quality, export.
-import { App, el, slider, signButton, signSpacer, toast, type EngineState } from './common';
+import { App, el, slider, signButton, signSpacer, toast, progressToast, type EngineState } from './common';
 import { flameToJSON } from '../core/flame';
 import { flameToXML } from '../core/flameXML';
 import { importFlameFiles } from './flameImport';
@@ -582,7 +582,6 @@ export function buildRenderPanel(app: App, root: HTMLElement, filesRoot: HTMLEle
   const customQ = el('option', '', 'Custom') as HTMLOptionElement; customQ.value = 'custom'; hiQ.append(customQ);
   hiQ.onchange = () => { if (hiQ.value !== 'custom') sppField.value = hiQ.value; };
   sppField.onchange = () => { hiQ.value = QUALITY_OPTIONS.some(q => q.value === sppField.value) ? sppField.value : 'custom'; };
-  const cancelBtn = el('button', '', 'Cancel export'); cancelBtn.disabled = true;
   const alphaChk = el('input') as HTMLInputElement;
   alphaChk.type = 'checkbox';
   const alphaLab = el('label', '', ' alpha');
@@ -595,15 +594,7 @@ export function buildRenderPanel(app: App, root: HTMLElement, filesRoot: HTMLEle
   hiRow.append(hiBtn, hiQ, alphaLab, batchBtn);
   hiRow.style.flexWrap = 'wrap'; io.append(hiRow);
   const exportSettings = el('div', 'row'); exportSettings.style.flexWrap = 'wrap'; exportSettings.append(el('label', '', 'SPP'), sppField); io.append(exportSettings);
-  const tileRow = el('div', 'row'); tileRow.style.flexWrap = 'wrap'; tileRow.append(cancelBtn); io.append(tileRow);
-  const diagnostics = el('div', 'hint'); io.append(diagnostics);
-  const hiStatus = el('div', 'hint',
-    'Load accepts WilderFire JSON and .flame XML (flam3 / Apophysis compatible). Save PNG uses the selected output dimensions; Batch… queues several flames and sizes into a folder.');
-  const exportProgress = el('progress', 'export-progress');
-  exportProgress.max = 1; exportProgress.value = 0; exportProgress.hidden = true;
-  exportProgress.setAttribute('aria-label', 'PNG export progress');
-  hiStatus.setAttribute('role', 'status');
-  io.append(exportProgress, hiStatus);
+
   batchBtn.onclick = () => openBatchExport(app);
 
   hiBtn.onclick = async () => {
@@ -615,46 +606,41 @@ export function buildRenderPanel(app: App, root: HTMLElement, filesRoot: HTMLEle
     const target = await pickSave({ suggestedName: `${baseName()}-${fullW}x${fullH}.png`, description: 'PNG image', mime: 'image/png', ext: '.png' });
     if (!target) return;
     hiBtn.disabled = true;
-    const controller = new AbortController(); cancelBtn.disabled = false; cancelBtn.onclick = () => controller.abort();
+    const controller = new AbortController();
     const started = performance.now();
-    let tileCount = 1; let planText = ''; let lastUpdate = 0;
+    let lastUpdate = 0;
     if (app.solo) app.setSolo(false); // exports always render the whole flame
     r.exporting = true;
     // the file exists (empty) from the moment the dialog closed: say so while the tiles render and the PNG is written
-    exportProgress.hidden = false; exportProgress.value = 0;
-    hiStatus.textContent = `Rendering ${fullW}×${fullH} PNG for ${target.name}… (file stays empty until written)`;
+    const busy = progressToast(`Rendering ${fullW}×${fullH} PNG for ${target.name}… (file stays empty until written)`, () => controller.abort());
     try {
       const tl = app.flame.motionBlur ? app.timeline() : null;
       const blob = await renderHiRes(r, app.flame, {
         w: fullW, h: fullH, spp, transparent, signal: controller.signal, curves: app.getCurves(),
         ...(tl ? { motionBlur: { evalAt: tl.evalAt, t: tl.t0, fps: 25 } } : {}),
-        onPlan: p => { tileCount = p.count; planText = `${p.tileW}×${p.tileH} tiles · ${p.count} passes · GPU limit ${(p.gpuMaxCells/1e6).toFixed(2)} M cells`; diagnostics.textContent = planText; },
         onTile: (n, total) => {
-          hiStatus.textContent = total > 1 ? `Hi-res: tile ${n}/${total} (${fullW}×${fullH})…` : `Hi-res: rendered ${fullW}×${fullH}, encoding…`;
+          busy.set(total > 1 ? `Hi-res: tile ${n}/${total} (${fullW}×${fullH})…` : `Hi-res: rendered ${fullW}×${fullH}, encoding…`);
         },
         onProgress: (f) => {
           const now = performance.now();
           if (f < 1 && now - lastUpdate < 250) return;
           lastUpdate = now;
-          exportProgress.value = Math.max(0, Math.min(1, f));
           const pct = Math.round(f * 100);
           const elapsed = (performance.now() - started) / 1000;
-          diagnostics.textContent = `${planText} · ${(f*tileCount*fullW*fullH*spp/Math.max(elapsed,0.001)/1e6).toFixed(2)} M nominal samples/s`;
           const eta = f > 0.005 ? Math.ceil(elapsed * (1-f) / f) : 0;
           const timing = ` — ${Math.floor(elapsed/60)}m ${Math.floor(elapsed%60)}s elapsed${eta ? `, ~${Math.floor(eta/60)}m ${eta%60}s left` : ''}`;
-          hiStatus.textContent = `Hi-res: rendering ${fullW}×${fullH}… ${pct} %${timing}`;
+          busy.set(`Hi-res: rendering ${fullW}×${fullH}… ${pct} %${timing}`, f);
         },
       });
-      exportProgress.value = 1;
-      hiStatus.textContent = 'Saving PNG…';
+      busy.set('Saving PNG…', 1);
       await target.write(blob);
-      hiStatus.textContent = `Saved ${fullW}×${fullH} PNG (${(blob.size / 1e6).toFixed(1)} MB).`;
+      toast(`Saved ${fullW}×${fullH} PNG (${(blob.size / 1e6).toFixed(1)} MB).`);
     } catch (e) {
-      hiStatus.textContent = controller.signal.aborted ? 'Export cancelled.' : '⚠ ' + (e as Error).message + (/device.*lost/i.test((e as Error).message) ? ' — Reload WilderFire before retrying.' : '');
+      toast(controller.signal.aborted ? 'Export cancelled.' : '⚠ ' + (e as Error).message + (/device.*lost/i.test((e as Error).message) ? ' — Reload WilderFire before retrying.' : ''), controller.signal.aborted ? 'info' : 'error');
     } finally {
       r.exporting = false;
       r.setFlame(app.flame);
-      hiBtn.disabled = false; cancelBtn.disabled = true; cancelBtn.onclick = null;
+      busy.close(); hiBtn.disabled = false;
     }
   };
 
