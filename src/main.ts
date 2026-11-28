@@ -178,7 +178,12 @@ async function boot() {
   const secondaryTools = el('div', 'toolbar-secondary');
   secondaryTools.append(shareBtn, saveBtn, libBtn, triBtn, themeBtn, aboutBtn);
   const secondaryRow = el('div', 'toolbar-secondary-row');
-  secondaryRow.append(el('span', 'build-version', 'v0.2.1.1'), secondaryTools);
+  const versionLabel = el('span', 'build-version', 'v0.2.2');
+  const updateBtn = el('button', 'update-ready', '↻ Update');
+  updateBtn.hidden = true;
+  updateBtn.title = 'New version ready — reload WilderFire';
+  updateBtn.onclick = () => location.reload();
+  secondaryRow.append(versionLabel, updateBtn, secondaryTools);
   const nameRow = el('div', 'toolbar-name');
   nameRow.append(nameInp, provEl);
   header.append(primaryTools, nameRow, secondaryRow);
@@ -194,7 +199,14 @@ async function boot() {
   const overlayCanvas = el('canvas') as HTMLCanvasElement;
   overlayCanvas.id = 'overlay';
   const status = el('div', 'statusbar', '—');
-  wrap.append(canvas, overlayCanvas, status);
+  const preview = el('div', 'preview-column');
+  const previewStatus = el('div', 'preview-status');
+  const previewProgress = el('progress');
+  previewProgress.max = 1; previewProgress.value = 0;
+  previewProgress.setAttribute('aria-label', 'Preview quality progress');
+  previewStatus.append(status, previewProgress);
+  wrap.append(canvas, overlayCanvas);
+  preview.append(wrap, previewStatus);
 
   // Collapse handles: a slim strip on the inner edge of each pane that stays
   // visible when the pane is hidden, so it can always be brought back.
@@ -225,7 +237,7 @@ async function boot() {
     else if (e.key === 's' || e.key === 'S') { e.preventDefault(); app.setSolo(!app.solo); }
   });
 
-  main.append(wrap, rightHandle.el, right);
+  main.append(preview, rightHandle.el, right);
   root.append(header, main);
 
   // ---------- Right panel tabs ----------
@@ -311,11 +323,11 @@ async function boot() {
     overlay.sync();
   };
 
-  let swNote = ''; // sticky: a newer build is installed and takes over on the next load
   renderer.onError = (msg) => { status.textContent = '⚠ ' + msg; };
   renderer.onFrame = (s) => {
     const mps = s.samplesPerSec / 1e6;
-    status.textContent = swNote +
+    previewProgress.value = s.converged && !s.timedOut ? 1 : Math.min(1, Math.max(0, s.spp / Math.max(1, renderer.targetQuality)));
+    status.textContent =
       `quality ${s.spp.toFixed(0)} spp` +
       (s.converged ? (s.timedOut ? ` · stopped after ${Math.round(s.elapsedS)} s` : ' · done') : s.paused ? ' · paused' : ` · ${mps.toFixed(0)} M iters/s`) +
       (s.budgetScale < 1 && !s.converged && !s.paused ? ` · budget ${Math.round(s.budgetScale * 100)}%` : '') +
@@ -398,13 +410,13 @@ async function boot() {
 
   // Offline: the build ships a service worker (vite.config.ts) that precaches this build's assets;
   // production only, so the dev server's modules are never cached. A newer build waiting to
-  // take over is announced in the status bar (it takes effect on the next load).
+  // take over is announced in the toolbar (it takes effect on the next load).
   if (import.meta.env.PROD && 'serviceWorker' in navigator) {
     navigator.serviceWorker.register(import.meta.env.BASE_URL + 'sw.js').then((reg) => {
       reg.addEventListener('updatefound', () => {
         const nw = reg.installing;
         nw?.addEventListener('statechange', () => {
-          if (nw.state === 'installed' && navigator.serviceWorker.controller) { swNote = '⬆ new version ready — reload · '; status.textContent = swNote + status.textContent; }
+          if (nw.state === 'installed' && navigator.serviceWorker.controller) { updateBtn.hidden = false; }
         });
       });
     }).catch((e) => console.warn('service worker:', e));
