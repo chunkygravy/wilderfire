@@ -1,3 +1,9 @@
+## [0.2.2] — Development preview
+
+- Move preview status and quality progress outside the image into a fixed-height strip.
+- Integrate single PNG export progress, ETA, cancellation and result messages into Files; remove its floating progress toast.
+- Move update-ready notification into toolbar. Rendering engine unchanged. Mobile and export regression testing pending.
+
 ## [0.2.1.1] — Development preview
 
 - Reduce section padding, heading margins and disclosure action spacing; remove redundant section divider lines in control tabs.
