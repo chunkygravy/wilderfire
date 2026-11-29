@@ -565,9 +565,13 @@ a { color: var(--accent2); }
 .export-progress[hidden] { display: none !important; }
 #app.gallery .preview-status { display: none !important; }
 
-.shared-status { flex: 0 0 auto; padding: 4px 8px; background: var(--bg2); border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 3px; }
-.shared-status-line { display: flex; align-items: center; gap: 5px; min-height: 25px; }
+.shared-status { flex: 0 0 auto; padding: 2px 8px; background: var(--bg2); border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.shared-status-line { display: flex; align-items: center; gap: 5px; min-height: 18px; }
 .shared-status-message { flex: 1; min-width: 0; font-size: 11px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .shared-status.error .shared-status-message { color: #d33; }
 .shared-status progress { width: 100%; height: 4px; accent-color: var(--accent); }
 .shared-status button[hidden] { display: none; }
+
+.shared-status button { padding: 2px 8px; }
+.shared-status progress { display: block; margin: 0; height: 3px; }
+#app.gallery .shared-status { display: none !important; }
