@@ -178,7 +178,7 @@ async function boot() {
   const secondaryTools = el('div', 'toolbar-secondary');
   secondaryTools.append(shareBtn, saveBtn, libBtn, triBtn, themeBtn, aboutBtn);
   const secondaryRow = el('div', 'toolbar-secondary-row');
-  const versionLabel = el('span', 'build-version', 'v0.2.3');
+  const versionLabel = el('span', 'build-version', 'v0.2.3.1');
   const updateBtn = el('button', 'update-ready', '↻ Update');
   updateBtn.hidden = true;
   updateBtn.title = 'New version ready — reload WilderFire';

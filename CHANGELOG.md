@@ -1,3 +1,7 @@
+## [0.2.3.1] — Development preview
+
+- Use the existing bottom-mounted settings layout in portrait orientation, including tablets wider than 700 CSS pixels. Preserve landscape layout and existing narrow-screen behavior. Rotation testing pending.
+
 ## [0.2.3] — Development preview
 
 - Consolidate preview, PNG, video, batch and shared toast notifications into a status area above the control tabs. Active operations take priority over preview stats.
