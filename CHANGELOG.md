@@ -1,3 +1,7 @@
+## [0.2.3.3] — Development preview
+
+- Move the shared status bar to a permanent full-width footer independent of settings visibility and orientation. Compact idle height; retain progress, cancellation and notifications. Hide in gallery mode. Device testing pending.
+
 ## [0.2.3.2] — Development preview
 
 - Remove the developer-oriented Update toolbar button and notification. Keep version label, service worker registration and offline support unchanged.

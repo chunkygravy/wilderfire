@@ -178,7 +178,7 @@ async function boot() {
   const secondaryTools = el('div', 'toolbar-secondary');
   secondaryTools.append(shareBtn, saveBtn, libBtn, triBtn, themeBtn, aboutBtn);
   const secondaryRow = el('div', 'toolbar-secondary-row');
-  const versionLabel = el('span', 'build-version', 'v0.2.3.2');
+  const versionLabel = el('span', 'build-version', 'v0.2.3.3');
   secondaryRow.append(versionLabel, secondaryTools);
   const nameRow = el('div', 'toolbar-name');
   nameRow.append(nameInp, provEl);
@@ -230,7 +230,7 @@ async function boot() {
   });
 
   main.append(preview, rightHandle.el, right);
-  root.append(header, main);
+  root.append(header, main, sharedStatus);
 
   // ---------- Right panel tabs ----------
   const tabs = el('div', 'tabs');
@@ -249,7 +249,7 @@ async function boot() {
     body.tabIndex = 0; // the scrolling element of the right pane: focusable so the keys scroll it
     bodies.push(body);
   });
-  right.append(sharedStatus, tabs, ...bodies);
+  right.append(tabs, ...bodies);
 
   // ---------- Renderer ----------
   const renderer = new FlameRenderer(canvas);
