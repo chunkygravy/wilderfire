@@ -1,3 +1,7 @@
+## [0.2.3.4] — Development preview
+
+- Move mutation captions below square thumbnails, preserve the three-column population and center highlight, and allow a taller scrollable mutation dialog. No mutation algorithm changes.
+
 ## [0.2.3.3] — Development preview
 
 - Move the shared status bar to a permanent full-width footer independent of settings visibility and orientation. Compact idle height; retain progress, cancellation and notifications. Hide in gallery mode. Device testing pending.
