@@ -178,12 +178,8 @@ async function boot() {
   const secondaryTools = el('div', 'toolbar-secondary');
   secondaryTools.append(shareBtn, saveBtn, libBtn, triBtn, themeBtn, aboutBtn);
   const secondaryRow = el('div', 'toolbar-secondary-row');
-  const versionLabel = el('span', 'build-version', 'v0.2.3.1');
-  const updateBtn = el('button', 'update-ready', '↻ Update');
-  updateBtn.hidden = true;
-  updateBtn.title = 'New version ready — reload WilderFire';
-  updateBtn.onclick = () => location.reload();
-  secondaryRow.append(versionLabel, updateBtn, secondaryTools);
+  const versionLabel = el('span', 'build-version', 'v0.2.3.2');
+  secondaryRow.append(versionLabel, secondaryTools);
   const nameRow = el('div', 'toolbar-name');
   nameRow.append(nameInp, provEl);
   header.append(primaryTools, nameRow, secondaryRow);
@@ -405,17 +401,9 @@ async function boot() {
   (await import('./ui/flameImport')).enableFlameDrop(app, wrap);
 
   // Offline: the build ships a service worker (vite.config.ts) that precaches this build's assets;
-  // production only, so the dev server's modules are never cached. A newer build waiting to
-  // take over is announced in the toolbar (it takes effect on the next load).
+  // production only, so the dev server's modules are never cached. Updates follow the normal service worker lifecycle.
   if (import.meta.env.PROD && 'serviceWorker' in navigator) {
-    navigator.serviceWorker.register(import.meta.env.BASE_URL + 'sw.js').then((reg) => {
-      reg.addEventListener('updatefound', () => {
-        const nw = reg.installing;
-        nw?.addEventListener('statechange', () => {
-          if (nw.state === 'installed' && navigator.serviceWorker.controller) { updateBtn.hidden = false; }
-        });
-      });
-    }).catch((e) => console.warn('service worker:', e));
+    navigator.serviceWorker.register(import.meta.env.BASE_URL + 'sw.js').catch((e) => console.warn('service worker:', e));
   }
 
   // Scripting / testing hook
