@@ -35,6 +35,7 @@ export function buildMutate(app: App) {
   async function open() {
     const base = cloneFlame(app.flame);
     const { body, close } = openModal('Mutations — click one to adopt it');
+    body.closest('.modal-box')?.classList.add('mutation-modal');
     const tools = el('div', 'btn-row');
     const trendSel = el('select') as HTMLSelectElement;
     trendSel.title = 'Mutation trend — the kind of change every tile gets (JWildfire MutaGen\'s mutation types); All draws one at random per tile';
