@@ -1,3 +1,7 @@
+## [0.2.3.2] — Development preview
+
+- Remove the developer-oriented Update toolbar button and notification. Keep version label, service worker registration and offline support unchanged.
+
 ## [0.2.3.1] — Development preview
 
 - Use the existing bottom-mounted settings layout in portrait orientation, including tablets wider than 700 CSS pixels. Preserve landscape layout and existing narrow-screen behavior. Rotation testing pending.
