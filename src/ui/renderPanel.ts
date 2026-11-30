@@ -551,25 +551,40 @@ export function buildRenderPanel(app: App, root: HTMLElement, filesRoot: HTMLEle
     sizeHint.textContent = (w * h / 1e6).toFixed(2) + ' MP · ' + (w / h).toFixed(3) + ':1';
     app.setOutputSize(w, h); return true;
   };
+  const resolutionKey = 'wilderfire.outputResolution';
+  const saveResolution = () => {
+    try { localStorage.setItem(resolutionKey, JSON.stringify({ ...selected, preset: hiScale.value, locked: lock.checked, ratio })); } catch { /* storage unavailable */ }
+  };
   const editSize = (axis: 'w' | 'h') => {
     let w = widthField.valueAsNumber, h = heightField.valueAsNumber;
     if (lock.checked) {
       if (axis === 'w') h = Math.max(1, Math.round(w / ratio));
       else w = Math.max(1, Math.round(h * ratio));
     }
-    if (applySize(w, h)) hiScale.value = 'custom';
+    if (applySize(w, h)) { hiScale.value = 'custom'; saveResolution(); }
   };
   widthField.onchange = () => editSize('w');
   heightField.onchange = () => editSize('h');
-  lock.onchange = () => { ratio = selected.w / selected.h; };
+  lock.onchange = () => { ratio = selected.w / selected.h; saveResolution(); };
   hiScale.onchange = () => {
-    if (hiScale.value === 'custom') return;
+    if (hiScale.value === 'custom') { saveResolution(); return; }
     const { w, h } = resolveSize(hiScale.value, app.renderer.width, app.renderer.height);
     if (applySize(w, h)) ratio = w / h;
     else hiScale.value = 'custom';
+    saveResolution();
   };
   hiScale.value = '1920x1080';
-  applySize(1920, 1080);
+  let restored = false;
+  try {
+    const saved = JSON.parse(localStorage.getItem(resolutionKey) ?? 'null');
+    if (saved && valid(saved.w) && valid(saved.h) && saved.w * saved.h <= 67108864) {
+      hiScale.value = Array.from(hiScale.options).some(o => o.value === saved.preset) ? saved.preset : 'custom';
+      lock.checked = saved.locked === true;
+      ratio = lock.checked && Number.isFinite(saved.ratio) && saved.ratio > 0 ? saved.ratio : saved.w / saved.h;
+      restored = applySize(saved.w, saved.h);
+    }
+  } catch { /* invalid or unavailable storage: use default */ }
+  if (!restored) applySize(1920, 1080);
   const hiQ = el('select') as HTMLSelectElement;
   for (const q of QUALITY_OPTIONS) {
     const o = el('option', '', q.label) as HTMLOptionElement;
