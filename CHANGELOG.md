@@ -1,3 +1,7 @@
+## [0.2.3.5] — Development preview
+
+- Persist output resolution dimensions, preset and aspect ratio lock locally across sessions. Restore exact dimensions, including multiplier presets; fall back to 1080p when storage is missing or invalid.
+
 ## [0.2.3.4] — Development preview
 
 - Move mutation captions below square thumbnails, preserve the three-column population and center highlight, and allow a taller scrollable mutation dialog. No mutation algorithm changes.
