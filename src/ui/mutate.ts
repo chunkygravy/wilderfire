@@ -21,8 +21,12 @@ export function mutateFlameWith(base: Flame, type: MutationType = 'all', strengt
 export const mutateFlame = (base: Flame, type: MutationType = 'all', strength = 1, n = 1): Flame => mutateFlameWith(base, type, strength, n).flame;
 
 export function buildMutate(app: App) {
-  const CELL = 240;
-  const SPP = 220;
+  const qualities = [
+    { id: 'fast', label: 'Fast (160² / 80 SPP)', size: 160, spp: 80 },
+    { id: 'balanced', label: 'Balanced (192² / 120 SPP)', size: 192, spp: 120 },
+    { id: 'detailed', label: 'Detailed (240² / 220 SPP)', size: 240, spp: 220 },
+  ];
+  const qualityKey = 'wilderfire.mutationPreviewQuality';
   const PROBE_W = 80, PROBE_H = 60, PROBE_SPP = 40; // MutaGenController's probeSize (80×60) — a quick render for the acceptance test
   const MAX_ITER = 10, MIN_RENDER_COVERAGE = 0.32, MIN_DIFF_COVERAGE = 0.18;
 
@@ -50,14 +54,34 @@ export function buildMutate(app: App) {
     strengthInp.oninput = () => { strengthLbl.textContent = `strength ${(+strengthInp.value).toFixed(1)}`; localStorage.setItem(LS_STRENGTH, strengthInp.value); };
     trendSel.onchange = () => localStorage.setItem(LS_TREND, trendSel.value);
     const refreshBtn = el('button', 'primary', '↻ New mutations');
-    tools.append(el('span', 'hint', 'Trend'), trendSel, strengthInp, strengthLbl, refreshBtn);
+    const qualitySel = el('select') as HTMLSelectElement;
+    qualitySel.setAttribute('aria-label', 'Mutation preview quality');
+    for (const q of qualities) {
+      const option = el('option', '', q.label) as HTMLOptionElement;
+      option.value = q.id; qualitySel.append(option);
+    }
+    try { qualitySel.value = localStorage.getItem(qualityKey) ?? 'balanced'; } catch { qualitySel.value = 'balanced'; }
+    if (!qualitySel.value) qualitySel.value = 'balanced';
+    qualitySel.onchange = () => { try { localStorage.setItem(qualityKey, qualitySel.value); } catch { /* unavailable */ } };
+    tools.append(el('span', 'hint', 'Trend'), trendSel, strengthInp, strengthLbl, el('span', 'hint', 'Preview'), qualitySel, refreshBtn);
     const grid = el('div', 'mut-grid');
     const hint = el('div', 'hint', 'Rendering…');
     body.append(tools, grid, hint);
 
     const doClose = close;
 
+    const centerCache = new Map<string, Uint8ClampedArray<ArrayBuffer>>();
+    let reference: ReturnType<typeof pixelize> | undefined;
+    let filling = false;
     async function fill() {
+      if (filling || !grid.isConnected) return;
+      filling = true;
+      refreshBtn.disabled = true;
+      qualitySel.disabled = true;
+      const q = qualities.find(q => q.id === qualitySel.value) ?? qualities[1];
+      const CELL = q.size, SPP = q.spp;
+      const started = performance.now();
+      hint.textContent = 'Rendering…';
       grid.textContent = '';
       const type = trendSel.value as MutationType, strength = +strengthInp.value || 1;
       const cells: { item: HTMLElement; canvas: HTMLCanvasElement; tag: HTMLElement; flame: Flame | null; n: number }[] = [];
@@ -77,10 +101,11 @@ export function buildMutate(app: App) {
       r.exporting = true;
       try {
         // the base: its picture, and a pixelised probe the candidates are compared against
-        const basePx = await render(base, CELL, CELL, SPP);
+        let basePx = centerCache.get(q.id);
+        if (!basePx) { basePx = await render(base, CELL, CELL, SPP); centerCache.set(q.id, basePx); }
         cells[4].canvas.getContext('2d')!.putImageData(new ImageData(basePx, CELL, CELL), 0, 0);
         cells[4].item.onclick = () => adopt(base);
-        const baseRef = pixelize(await render(base, PROBE_W, PROBE_H, PROBE_SPP), PROBE_W, PROBE_H);
+        const baseRef = reference ?? (reference = pixelize(await render(base, PROBE_W, PROBE_H, PROBE_SPP), PROBE_W, PROBE_H));
         let done = 0;
         for (const cell of cells) {
           if (cell.n === 0) continue;
@@ -109,8 +134,11 @@ export function buildMutate(app: App) {
           done++;
           hint.textContent = `Rendering ${done}/8…`;
         }
-        hint.textContent = 'Click a tile to adopt it, or mutate again. Edge tiles carry one mutation, corners two.';
+        hint.textContent = `${done}/8 mutations · ${((performance.now() - started) / 1000).toFixed(1)} s · ${CELL}×${CELL} · ${SPP} SPP. Click a tile to adopt it.`;
       } finally {
+        filling = false;
+        refreshBtn.disabled = false;
+        qualitySel.disabled = false;
         r.exporting = false;
         r.setFlame(app.flame);
       }

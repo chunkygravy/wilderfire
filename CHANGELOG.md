@@ -1,3 +1,7 @@
+## [0.2.3.6] — Development preview
+
+- Add persistent Fast, Balanced (default), and Detailed mutation preview presets. Cache center thumbnails per quality and the reference probe within each dialog session. Report elapsed population generation time. Prevent overlapping refresh requests. Candidate acceptance unchanged.
+
 ## [0.2.3.5] — Development preview
 
 - Persist output resolution dimensions, preset and aspect ratio lock locally across sessions. Restore exact dimensions, including multiplier presets; fall back to 1080p when storage is missing or invalid.
