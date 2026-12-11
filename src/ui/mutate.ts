@@ -2,7 +2,7 @@
 // JWildfire's MutaGenController, with its typed mutations (core/mutations.ts), the "trend" (mutation type) and
 // strength controls, and its probe-based acceptance: a candidate must cover ≥ 32 % of a small render and differ
 // from the base on ≥ 18 % of it (up to 10 tries, else the best seen). Click a tile to adopt it.
-import { App, el, openModal } from './common';
+import { App, el, openModal, toast } from './common';
 import { cloneFlame, type Flame } from '../core/flame';
 import { applyMutation, coverage, diffCoverage, pixelize, MUTATION_TYPES, type MutationType } from '../core/mutations';
 
@@ -74,7 +74,7 @@ export function buildMutate(app: App) {
     let reference: ReturnType<typeof pixelize> | undefined;
     let filling = false;
     async function fill() {
-      if (filling || !grid.isConnected) return;
+      if (filling || !grid.isConnected || app.renderer.exporting) return;
       filling = true;
       refreshBtn.disabled = true;
       qualitySel.disabled = true;
@@ -96,10 +96,11 @@ export function buildMutate(app: App) {
         grid.append(item);
         cells.push({ item, canvas: cv, tag, flame: isCenter ? base : null, n: isCenter ? 0 : Math.abs(dx) + Math.abs(dy) });
       }
-      const adopt = (flame: Flame) => { doClose(); app.renderer.exporting = false; app.setFlame(cloneFlame(flame)); };
+      const adopt = (flame: Flame) => { if (filling) return; doClose(); app.setFlame(cloneFlame(flame)); };
       const r = app.renderer;
       r.exporting = true;
       try {
+        await r.releaseOffscreenBuffers();
         // the base: its picture, and a pixelised probe the candidates are compared against
         let basePx = centerCache.get(q.id);
         if (!basePx) { basePx = await render(base, CELL, CELL, SPP); centerCache.set(q.id, basePx); }
@@ -113,14 +114,16 @@ export function buildMutate(app: App) {
           type Cand = { flame: Flame; applied: MutationType[] };
           let best: Cand | null = null, bestCov = -1, accepted: Cand | null = null;
           for (let iter = 0; iter < MAX_ITER && !accepted; iter++) {
+            if (!grid.isConnected) break;
             const cand = mutateFlameWith(base, type, strength, cell.n);
             let px: Uint8ClampedArray<ArrayBuffer>;
-            try { px = await render(cand.flame, PROBE_W, PROBE_H, PROBE_SPP); } catch { continue; } // an invalid mutation does not count
+            try { px = await render(cand.flame, PROBE_W, PROBE_H, PROBE_SPP); } catch (e) { if (r.deviceLost) throw e; continue; } // skip invalid candidates, not device loss
             let cov = coverage(px, PROBE_W, PROBE_H, base.background, true);
             if (cov > MIN_RENDER_COVERAGE) cov = diffCoverage(px, baseRef, PROBE_W, PROBE_H);
             if (cov > MIN_DIFF_COVERAGE) accepted = cand;
             else if (cov > bestCov) { bestCov = cov; best = cand; }
           }
+          if (!grid.isConnected) break;
           const chosen = accepted ?? best;
           if (!chosen) continue;
           const flame = chosen.flame;
@@ -135,12 +138,17 @@ export function buildMutate(app: App) {
           hint.textContent = `Rendering ${done}/8…`;
         }
         hint.textContent = `${done}/8 mutations · ${((performance.now() - started) / 1000).toFixed(1)} s · ${CELL}×${CELL} · ${SPP} SPP. Click a tile to adopt it.`;
+      } catch (e) {
+        const message = r.deviceLost ? 'GPU device lost. Reload WilderFire to recover.' : 'Mutation render failed: ' + String(e);
+        hint.textContent = message;
+        toast(message, 'error');
       } finally {
+        try { await r.releaseOffscreenBuffers(); } catch (e) { console.warn('Mutation cleanup:', e); }
         filling = false;
         refreshBtn.disabled = false;
         qualitySel.disabled = false;
         r.exporting = false;
-        r.setFlame(app.flame);
+        if (!r.deviceLost) r.setFlame(app.flame);
       }
     }
 
