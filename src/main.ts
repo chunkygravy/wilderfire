@@ -178,7 +178,7 @@ async function boot() {
   const secondaryTools = el('div', 'toolbar-secondary');
   secondaryTools.append(shareBtn, saveBtn, libBtn, triBtn, themeBtn, aboutBtn);
   const secondaryRow = el('div', 'toolbar-secondary-row');
-  const versionLabel = el('span', 'build-version', 'v0.2.3.6');
+  const versionLabel = el('span', 'build-version', 'v0.2.3.7');
   secondaryRow.append(versionLabel, secondaryTools);
   const nameRow = el('div', 'toolbar-name');
   nameRow.append(nameInp, provEl);
@@ -307,10 +307,10 @@ async function boot() {
       c.style.width = w + 'px'; c.style.height = h + 'px';
     }
     // Keep internal preview independent of sidebar and viewport size.
-    const previewScale = size ? Math.min(1, 1024 / Math.max(size.w, size.h)) : 1;
+    const previewScale = size ? Math.min(1, 768 / Math.max(size.w, size.h)) : Math.min(1, 768 / Math.max(1, w * dpr, h * dpr));
     renderer.resize(
-      Math.max(2, Math.round(size ? size.w * previewScale : w * dpr) & ~1),
-      Math.max(2, Math.round(size ? size.h * previewScale : h * dpr) & ~1));
+      Math.max(2, Math.round(size ? size.w * previewScale : w * dpr * previewScale) & ~1),
+      Math.max(2, Math.round(size ? size.h * previewScale : h * dpr * previewScale) & ~1));
 
     overlay.sync();
   };

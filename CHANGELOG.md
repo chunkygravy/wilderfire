@@ -1,3 +1,7 @@
+## [0.2.3.7] — Development preview
+
+- Limit live preview to 768 pixels on the longest side, preserving aspect ratio and full export dimensions. Release cached offscreen GPU allocations before and after mutation populations. Prevent adopting thumbnails during active generation and report mutation failures/device loss explicitly. GPU recovery still requires reload after device loss.
+
 ## [0.2.3.6] — Development preview
 
 - Add persistent Fast, Balanced (default), and Detailed mutation preview presets. Cache center thumbnails per quality and the reference probe within each dialog session. Report elapsed population generation time. Prevent overlapping refresh requests. Candidate acceptance unchanged.

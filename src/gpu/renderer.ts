@@ -1288,6 +1288,19 @@ export class FlameRenderer {
   private offHist: GPUBuffer | null = null;
   private offHistSize = 0;
 
+  get deviceLost(): boolean { return this.lostMessage !== null; }
+
+  /** Release cached export allocations between independent offscreen workloads. */
+  async releaseOffscreenBuffers(): Promise<void> {
+    if (this.regionDepth) throw new Error('Offscreen render still active.');
+    await this.device.queue.onSubmittedWorkDone();
+    if (this.regionDepth) throw new Error('Offscreen render still active.');
+    this.offHist?.destroy(); this.offHist = null; this.offHistSize = 0;
+    this.offTex?.destroy(); this.offTex = null; this.offTexW = 0; this.offTexH = 0;
+    this.destroySolidBufs(this.solidOff); this.solidOff = null;
+    this.offShadowsReady = false; this.bgBExport = null;
+  }
+
   /** Render an arbitrary tile of an arbitrary-resolution image offscreen and
    *  read the RGBA pixels back. Used by hi-res export and the mutation grid.
    *  Caller must set `exporting = true` around batches and restore the screen
