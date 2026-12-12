@@ -1,3 +1,9 @@
+## v0.2.5.2
+
+- Track bounded live-preview compute submissions and queue fences, including raw latency and shader identity.
+- Record intentional live rendering time limits separately from device loss.
+- Include current flame and preview evidence in device-loss reports.
+
 ## v0.2.5.1
 
 - Shader fingerprint, variation context, compilation timing, GPU adapter metadata and offscreen stage profiling. Records active workload on device loss; slow compute queue events and cumulative counters. No workload or recovery changes.
