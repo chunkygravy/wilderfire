@@ -7,7 +7,7 @@ import { App, el, openModal, progressToast, toast } from './common';
 import { normalizeFlame, type Flame } from '../core/flame';
 import { listLibrary } from './library';
 import { pickDirectory, hasDirDialog, type DirTarget } from './saveFile';
-import { renderHiRes, resolveSize, safeFileName, SIZE_OPTIONS, QUALITY_OPTIONS } from './hiresExport';
+import { renderHiRes, resolveSize, safeFileName, SIZE_OPTIONS, QUALITY_OPTIONS, imageFormatControls } from './hiresExport';
 import { renderVideo, videoFileExt, VIDEO_SIZE_OPTIONS, VIDEO_QUALITY_OPTIONS, type VideoFormat } from './videoExport';
 
 interface Job {
@@ -81,7 +81,8 @@ export async function openBatchExport(app: App) {
   alphaLab.prepend(alphaChk);
   alphaLab.title = 'Transparent background';
   optRow.append(el('span', 'hint', 'Quality '), qSel, alphaLab);
-  sizeSec.append(sizeRow, optRow);
+  const encoding = imageFormatControls(alphaChk, refresh);
+  sizeSec.append(sizeRow, optRow, encoding.root);
 
   // ---- animation (the Anim tab's timeline, when there is one) ----
   const tl = app.timeline();
@@ -162,7 +163,7 @@ export async function openBatchExport(app: App) {
       const base = `${safeFileName(j.name)}-${j.w}x${j.h}`;
       const n = (seen.get(base) ?? 0) + 1;
       seen.set(base, n);
-      j.file = `${base}${n > 1 ? `-${n}` : ''}${j.video ? videoFileExt(j.video.format) : '.png'}`;
+      j.file = `${base}${n > 1 ? `-${n}` : ''}${j.video ? videoFileExt(j.video.format) : encoding.info().ext}`;
     }
     return out;
   };
@@ -195,9 +196,10 @@ export async function openBatchExport(app: App) {
     abort = new AbortController();
     startBtn.disabled = true;
     cancelBtn.disabled = false;
-    for (const c of [...flameChecks.map((f) => f.chk), ...sizeChecks.map((s) => s.chk), ...animSizeChecks.map((s) => s.chk), qSel, alphaChk, allBtn, noneBtn, animChk, animFmt, animFps, animQ]) c.disabled = true;
+    for (const c of [...flameChecks.map((f) => f.chk), ...sizeChecks.map((s) => s.chk), ...animSizeChecks.map((s) => s.chk), qSel, alphaChk, encoding.select, encoding.quality, allBtn, noneBtn, animChk, animFmt, animFps, animQ]) c.disabled = true;
     const spp = parseInt(qSel.value);
-    const transparent = alphaChk.checked;
+    const format = encoding.format(), compression = encoding.compression();
+    const transparent = format !== 'jpeg' && alphaChk.checked;
     if (app.solo) app.setSolo(false); // exports always render the whole flame
     r.exporting = true;
     let ok = 0, failed = 0;
@@ -219,7 +221,7 @@ export async function openBatchExport(app: App) {
               onStatus: (t) => { j.status.textContent = t; busy.set(`Batch ${jobIndex + 1}/${jobs.length} · ${t}`); },
             })
             : await renderHiRes(r, j.flame!, {
-              w: j.w, h: j.h, spp, transparent, signal: abort.signal,
+              w: j.w, h: j.h, spp, transparent, format, compression, signal: abort.signal,
               onTile: (d, n) => { j.status.textContent = n > 1 ? `tile ${d}/${n}` : 'rendering…'; },
               onProgress: (f) => { j.status.textContent = `rendering ${Math.round(f * 100)} %`; busy.set(`Batch ${jobIndex + 1}/${jobs.length} · ${Math.round(f*100)}%`, (jobIndex+f)/jobs.length); },
             });
@@ -242,7 +244,8 @@ export async function openBatchExport(app: App) {
       running = false;
       abort = null;
       cancelBtn.disabled = true;
-      for (const c of [...flameChecks.map((f) => f.chk), ...sizeChecks.map((s) => s.chk), ...animSizeChecks.map((s) => s.chk), qSel, alphaChk, allBtn, noneBtn, animChk, animFmt, animFps, animQ]) c.disabled = false;
+      for (const c of [...flameChecks.map((f) => f.chk), ...sizeChecks.map((s) => s.chk), ...animSizeChecks.map((s) => s.chk), qSel, alphaChk, encoding.select, encoding.quality, allBtn, noneBtn, animChk, animFmt, animFps, animQ]) c.disabled = false;
+      alphaChk.disabled = encoding.format() === 'jpeg';
       startBtn.disabled = false;
       startBtn.textContent = '⬇ Run again';
     }

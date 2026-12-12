@@ -1,3 +1,7 @@
+## [0.2.4.0] — Development preview
+
+- Add PNG, JPEG and WebP still-image export for single and batch jobs, with persistent format and compression preferences. JPEG disables transparency; PNG retains embedded flame metadata. Validate encoded MIME type to avoid mislabeled fallback files.
+
 ## [0.2.3.7] — Development preview
 
 - Limit live preview to 768 pixels on the longest side, preserving aspect ratio and full export dimensions. Release cached offscreen GPU allocations before and after mutation populations. Prevent adopting thumbnails during active generation and report mutation failures/device loss explicitly. GPU recovery still requires reload after device loss.
