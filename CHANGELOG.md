@@ -1,3 +1,8 @@
+## v0.2.5.3
+
+- Calibrate live compute from one iteration per walker, adapt on completed queue latency, and bound live frame submissions including presentation.
+- Preserve offscreen quality and existing diagnostics; report calibration adjustments and frame drains.
+
 ## v0.2.5.2
 
 - Track bounded live-preview compute submissions and queue fences, including raw latency and shader identity.

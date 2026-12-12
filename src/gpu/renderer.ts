@@ -55,11 +55,14 @@ export class FlameRenderer {
   private previewSerial = 0;
   private previewCompleted = 0;
   private previewFence = false;
+  private frameFence = false;
+  private calibratedShader = '';
+  private calibrationIters = 1;
   private previewRecent: {id:number; shader:string; submitted:number; passes:number; iterations:number; walkers:number; workgroups:number; first:boolean}[] = [];
   private previewLastShader = '';
   private timeoutReported = false;
   private previewEvidence() {
-    return {submitted:this.previewSerial,completedThrough:this.previewCompleted,outstanding:this.previewSerial-this.previewCompleted,fenceInFlight:this.previewFence,recent:this.previewRecent.map(v=>({...v,ageMs:performance.now()-v.submitted})),timeLimitS:this.timeLimitS,liveMs:this.liveMs};
+    return {submitted:this.previewSerial,completedThrough:this.previewCompleted,outstanding:this.previewSerial-this.previewCompleted,fenceInFlight:this.previewFence,frameFenceInFlight:this.frameFence,calibrationIters:this.calibrationIters,recent:this.previewRecent.map(v=>({...v,ageMs:performance.now()-v.submitted})),timeLimitS:this.timeLimitS,liveMs:this.liveMs};
   }
   private debugLastProbe = 0;
   private debugLastCompletion = 0;
@@ -1528,7 +1531,7 @@ export class FlameRenderer {
 
   private frame = (t: number) => {
     this.raf = requestAnimationFrame(this.frame);
-    if (this.exporting || this.lostMessage) return;
+    if (this.exporting || this.regionDepth || this.lostMessage) return;
     const f = this.flame;
     if (!f || !this.computePipeline || !this.computeBG || !this.renderBG) return;
 
@@ -1548,7 +1551,7 @@ export class FlameRenderer {
     const dt = this.lastT ? (t - this.lastT) / 1000 : 0;
     this.lastT = t;
     if (accumulate && dt > 0 && dt < 0.5) this.liveMs += dt * 1000; // rendering time only: a hidden tab or a pause does not count
-    if (dt > 0.5) { this.gpuMs = 0; this.dtMs = 0; } // we were away (hidden tab, stall): the last probe says nothing about the GPU load
+    if (dt > 0.5) { this.dtMs = 0; } // we were away (hidden tab, stall): the last probe says nothing about the GPU load
     else if (dt > 0) this.dtMs = this.dtMs ? this.dtMs * 0.8 + dt * 1000 * 0.2 : dt * 1000;
 
     // Idle: converged (or paused) and nothing to redraw → do no GPU work at all.
@@ -1558,17 +1561,16 @@ export class FlameRenderer {
       return;
     }
 
-    // Adaptive budget: shrink the iterations per preview pass while the GPU time per frame overshoots the
-    // budget, grow them back (up to the configured count) when there is headroom. Measured with
-    // onSubmittedWorkDone on the frame's own submission (queue backlog included — exactly the stall we avoid).
-    // Throttle only when both say so — the GPU probe overshoots the budget AND the frame interval has
-    // stretched past ~60 fps (a healthy vsync-paced loop never throttles, whatever the probe reads);
-    // recover as soon as either shows headroom.
-    if (this.adaptiveBudget && accumulate && this.gpuMs > 0) {
-      if (this.gpuMs > this.frameBudgetMs * 1.3 && this.dtMs > 20) this.budgetScale = Math.max(1 / 16, this.budgetScale * 0.7);
-      else if ((this.gpuMs < this.frameBudgetMs * 0.6 || this.dtMs < 17.5) && this.budgetScale < 1) this.budgetScale = Math.min(1, this.budgetScale * 1.2);
-    } else if (!this.adaptiveBudget) this.budgetScale = 1;
-    const iters = Math.max(4, Math.round(this.itersPerPass * this.budgetScale));
+    // Bound live queue depth, including the presentation following compute.
+    if (this.frameFence) { this.onFrame?.(stats(0)); return; }
+    const currentShader = this.shaderProfiler.shader;
+    if (this.calibratedShader !== currentShader) {
+      this.calibratedShader = currentShader;
+      this.calibrationIters = 1;
+      debugEvent('preview calibration start', {shader:currentShader});
+    }
+    const iters = Math.max(1, Math.min(this.itersPerPass, this.calibrationIters));
+    this.budgetScale = iters / Math.max(1, this.itersPerPass);
 
     // The tonemap must see the sample count *including* this frame's passes:
     // the compute pass runs before the tonemap in the same submission, and
@@ -1578,12 +1580,9 @@ export class FlameRenderer {
     // reaches minDisplaySpp within a frame or two instead of freezing the view
     // during a fast drag.
     const perPass = this.nPoints * iters;
-    let passes = this.passesPerFrame;
+    // One pass per submission until measured latency permits larger iteration counts.
+    const passes = 1;
     let probing = false;
-    if (accumulate && this.minDisplaySpp > 0) {
-      const need = Math.ceil((this.minDisplaySpp * w * h - this.samples) / perPass);
-      if (need > passes) passes = Math.min(need, this.passesPerFrame * 4);
-    }
     this.shadowMode = this.samples >= this.nPoints * FlameRenderer.SHADOW_BOUNDS_ITERS ? 2 : 1; // bounds from the points plotted so far
     if (accumulate) this.samples += this.countIters(perPass * passes);
     this.writeUniforms(this.samples / Math.max(w * h, 1), undefined, false, iters); // tonemap spp is per output pixel
@@ -1613,6 +1612,14 @@ export class FlameRenderer {
           this.previewCompleted = id;
           this.previewFence = false;
           const ms = performance.now()-start;
+          if (this.calibratedShader === shader) {
+            const target = Math.max(8, this.frameBudgetMs);
+            const next = ms > target * 1.3
+              ? Math.max(1, Math.floor(iters * Math.max(0.25, target / ms)))
+              : ms < target * 0.7 ? Math.min(this.itersPerPass, iters * 2) : iters;
+            if (next !== iters) debugEvent('preview calibration adjust',{shader,ms,from:iters,to:next});
+            this.calibrationIters = next;
+          }
           if (first || ms > 200) debugEvent('preview compute fence',{id,shader,first,ms,passes,iterations:iters});
         }, error => {
           this.previewFence = false;
@@ -1664,6 +1671,15 @@ export class FlameRenderer {
           else if (++this.presentSkips > 10) { this.presentMs *= 0.8; this.presentSkips = 0; }
         }, () => {});
       }
+    }
+    if (accumulate || present) {
+      this.frameFence = true;
+      const started = performance.now();
+      this.device.queue.onSubmittedWorkDone().then(() => {
+        this.frameFence = false;
+        const ms = performance.now() - started;
+        if (ms > 200) debugEvent('preview frame drain',{shader:currentShader,ms,present});
+      }, error => { this.frameFence = false; debugEvent('preview frame drain rejected',{error:String(error)}); });
     }
     this.lastPresented = present;
 
