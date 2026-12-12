@@ -4,7 +4,7 @@ import { flameToJSON } from '../core/flame';
 import { flameToXML } from '../core/flameXML';
 import { importFlameFiles } from './flameImport';
 import { pickSave, saveBlob, saveText } from './saveFile';
-import { renderHiRes, resolveSize, SIZE_OPTIONS, QUALITY_OPTIONS } from './hiresExport';
+import { renderHiRes, resolveSize, SIZE_OPTIONS, QUALITY_OPTIONS, imageFormatControls } from './hiresExport';
 import { openBatchExport } from './batchExport';
 import { buildSolidSection } from './solidPanel';
 import { imagePut, imageNames } from '../core/libraryStore';
@@ -606,6 +606,9 @@ export function buildRenderPanel(app: App, root: HTMLElement, filesRoot: HTMLEle
   const hiBtn = el('button', 'primary', '⬇ Save PNG');
   const batchBtn = el('button', '', '⬇ Batch…');
   batchBtn.title = 'Export several flames (current + library) at several sizes in one go';
+  const encoding = imageFormatControls(alphaChk, () => { hiBtn.textContent = '⬇ Save ' + encoding.info().label; });
+  hiBtn.textContent = '⬇ Save ' + encoding.info().label;
+  io.append(encoding.root);
   hiRow.append(hiBtn, hiQ, alphaLab, batchBtn);
   hiRow.style.flexWrap = 'wrap'; io.append(hiRow);
   const exportSettings = el('div', 'row'); exportSettings.style.flexWrap = 'wrap'; exportSettings.append(el('label', '', 'SPP'), sppField); io.append(exportSettings);
@@ -616,9 +619,10 @@ export function buildRenderPanel(app: App, root: HTMLElement, filesRoot: HTMLEle
     const r = app.renderer;
     const spp = sppField.valueAsNumber;
     if (!Number.isInteger(spp) || spp < 1 || spp > 100000) { toast('Enter a valid SPP (1–100000)', 'error'); return; }
-    const transparent = alphaChk.checked;
+    const format = encoding.format(), info = encoding.info(), compression = encoding.compression();
+    const transparent = format !== 'jpeg' && alphaChk.checked;
     const { w: fullW, h: fullH } = selected;
-    const target = await pickSave({ suggestedName: `${baseName()}-${fullW}x${fullH}.png`, description: 'PNG image', mime: 'image/png', ext: '.png' });
+    const target = await pickSave({ suggestedName: `${baseName()}-${fullW}x${fullH}${info.ext}`, description: info.label + ' image', mime: info.mime, ext: info.ext });
     if (!target) return;
     hiBtn.disabled = true;
     const controller = new AbortController();
@@ -627,11 +631,11 @@ export function buildRenderPanel(app: App, root: HTMLElement, filesRoot: HTMLEle
     if (app.solo) app.setSolo(false); // exports always render the whole flame
     r.exporting = true;
     // the file exists (empty) from the moment the dialog closed: say so while the tiles render and the PNG is written
-    const busy = progressToast(`Rendering ${fullW}×${fullH} PNG for ${target.name}… (file stays empty until written)`, () => controller.abort());
+    const busy = progressToast(`Rendering ${fullW}×${fullH} ${info.label} for ${target.name}… (file stays empty until written)`, () => controller.abort());
     try {
       const tl = app.flame.motionBlur ? app.timeline() : null;
       const blob = await renderHiRes(r, app.flame, {
-        w: fullW, h: fullH, spp, transparent, signal: controller.signal, curves: app.getCurves(),
+        w: fullW, h: fullH, spp, transparent, format, compression, signal: controller.signal, curves: app.getCurves(),
         ...(tl ? { motionBlur: { evalAt: tl.evalAt, t: tl.t0, fps: 25 } } : {}),
         onTile: (n, total) => {
           busy.set(total > 1 ? `Hi-res: tile ${n}/${total} (${fullW}×${fullH})…` : `Hi-res: rendered ${fullW}×${fullH}, encoding…`);
@@ -647,9 +651,9 @@ export function buildRenderPanel(app: App, root: HTMLElement, filesRoot: HTMLEle
           busy.set(`Hi-res: rendering ${fullW}×${fullH}… ${pct} %${timing}`, f);
         },
       });
-      busy.set('Saving PNG…', 1);
+      busy.set('Saving ' + info.label + '…', 1);
       await target.write(blob);
-      toast(`Saved ${fullW}×${fullH} PNG (${(blob.size / 1e6).toFixed(1)} MB).`);
+      toast(`Saved ${fullW}×${fullH} ${info.label} (${(blob.size / 1e6).toFixed(1)} MB).`);
     } catch (e) {
       toast(controller.signal.aborted ? 'Export cancelled.' : '⚠ ' + (e as Error).message + (/device.*lost/i.test((e as Error).message) ? ' — Reload WilderFire before retrying.' : ''), controller.signal.aborted ? 'info' : 'error');
     } finally {
