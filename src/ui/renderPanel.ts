@@ -608,8 +608,12 @@ export function buildRenderPanel(app: App, root: HTMLElement, filesRoot: HTMLEle
   batchBtn.title = 'Export several flames (current + library) at several sizes in one go';
   const encoding = imageFormatControls(alphaChk, () => { hiBtn.textContent = '⬇ Save ' + encoding.info().label; });
   hiBtn.textContent = '⬇ Save ' + encoding.info().label;
+  const saveSplit = el('div', 'save-format-split');
+  encoding.select.classList.add('save-format-arrow');
+  encoding.select.title = 'Choose image format';
+  saveSplit.append(hiBtn, encoding.select);
   io.append(encoding.root);
-  hiRow.append(hiBtn, hiQ, alphaLab, batchBtn);
+  hiRow.append(saveSplit, hiQ, alphaLab, batchBtn);
   hiRow.style.flexWrap = 'wrap'; io.append(hiRow);
   const exportSettings = el('div', 'row'); exportSettings.style.flexWrap = 'wrap'; exportSettings.append(el('label', '', 'SPP'), sppField); io.append(exportSettings);
 
@@ -625,6 +629,7 @@ export function buildRenderPanel(app: App, root: HTMLElement, filesRoot: HTMLEle
     const target = await pickSave({ suggestedName: `${baseName()}-${fullW}x${fullH}${info.ext}`, description: info.label + ' image', mime: info.mime, ext: info.ext });
     if (!target) return;
     hiBtn.disabled = true;
+    encoding.select.disabled = true;
     const controller = new AbortController();
     const started = performance.now();
     let lastUpdate = 0;
@@ -659,7 +664,7 @@ export function buildRenderPanel(app: App, root: HTMLElement, filesRoot: HTMLEle
     } finally {
       r.exporting = false;
       r.setFlame(app.flame);
-      busy.close(); hiBtn.disabled = false;
+      busy.close(); hiBtn.disabled = false; encoding.select.disabled = false;
     }
   };
 
