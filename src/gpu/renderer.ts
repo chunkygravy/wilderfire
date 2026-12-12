@@ -1,3 +1,4 @@
+import { ShaderProfiler } from './shaderProfiler';
 import { debugEvent, debugCrash, checkpoint } from './diagnostics';
 // WebGPU progressive fractal-flame renderer.
 // One compute dispatch per frame runs the chaos game across N persistent points,
@@ -53,12 +54,13 @@ export class FlameRenderer {
   private device!: GPUDevice;
   private debugLastProbe = 0;
   private debugLastCompletion = 0;
+  private shaderProfiler = new ShaderProfiler();
   diagnostics() {
     const buffers = new Set<GPUBuffer>();
     const inspect = (v: unknown) => { if(typeof GPUBuffer !== 'undefined' && v instanceof GPUBuffer) buffers.add(v); };
     Object.values(this).forEach(inspect);
     for(const group of [this.solidLive,this.solidOff]) if(group) Object.values(group).forEach(inspect);
-    return {width:this.width,height:this.height,oversample:this.oversample,targetSPP:this.targetQuality,exporting:this.exporting,regionDepth:this.regionDepth,lost:this.lostMessage,rawProbeMs:this.debugLastProbe,lastCompletionMonotonicMs:this.debugLastCompletion,gpuMs:this.gpuMs,probeInFlight:this.gpuProbeInFlight,referencedBuffers:buffers.size,referencedBufferBytes:[...buffers].reduce((n,b)=>n+b.size,0)};
+    return {shaderProfile:this.shaderProfiler.snapshot(),width:this.width,height:this.height,oversample:this.oversample,targetSPP:this.targetQuality,exporting:this.exporting,regionDepth:this.regionDepth,lost:this.lostMessage,rawProbeMs:this.debugLastProbe,lastCompletionMonotonicMs:this.debugLastCompletion,gpuMs:this.gpuMs,probeInFlight:this.gpuProbeInFlight,referencedBuffers:buffers.size,referencedBufferBytes:[...buffers].reduce((n,b)=>n+b.size,0)};
   }
   private lostMessage: string | null = null;
   private checkDevice(stage: string) { if (this.lostMessage) throw new Error(`GPU device lost during ${stage}: ${this.lostMessage}. Reload WilderFire.`); }
@@ -222,6 +224,8 @@ export class FlameRenderer {
     if (!navigator.gpu) throw new Error('WebGPU is not available in this browser.');
     const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
     if (!adapter) throw new Error('No WebGPU adapter found.');
+    this.shaderProfiler.adapter = {vendor:adapter.info?.vendor,architecture:adapter.info?.architecture,device:adapter.info?.device,description:adapter.info?.description,features:Array.from(adapter.features),maxComputeWorkgroupSizeX:adapter.limits.maxComputeWorkgroupSizeX,maxComputeInvocationsPerWorkgroup:adapter.limits.maxComputeInvocationsPerWorkgroup};
+    debugEvent('GPU adapter',this.shaderProfiler.adapter);
     // Raise storage limits so 2× oversampled histograms fit on capable GPUs.
     const wantBind = Math.min(adapter.limits.maxStorageBufferBindingSize, 1 << 30);
     const wantBuf = Math.min(adapter.limits.maxBufferSize, 1 << 30);
@@ -235,7 +239,7 @@ export class FlameRenderer {
         maxStorageBuffersPerShaderStage: Math.min(Math.max(adapter.limits.maxStorageBuffersPerShaderStage, 8), 10),
       },
     });
-    void this.device.lost.then(info => { this.lostMessage = info.message || info.reason; debugCrash({reason:info.reason,message:info.message}); this.onError?.('GPU device lost: ' + this.lostMessage + ' — reload WilderFire'); });
+    void this.device.lost.then(info => { this.lostMessage = info.message || info.reason; debugCrash({reason:info.reason,message:info.message,profile:this.shaderProfiler.context()}); this.onError?.('GPU device lost: ' + this.lostMessage + ' — reload WilderFire'); });
     this.device.addEventListener('uncapturederror', (e) => {
       debugEvent('GPU error', (e as GPUUncapturedErrorEvent).error.message); checkpoint();
       console.error('WebGPU error:', (e as GPUUncapturedErrorEvent).error.message);
@@ -619,11 +623,15 @@ export class FlameRenderer {
     if (sig !== this.sig || !this.compiled) {
       this.sig = sig;
       const wasSolid = this.solid;
+      const generationStart = performance.now();
       this.compiled = compileFlame(flame, this.nPoints);
+      const generationMs = performance.now()-generationStart;
       if (this.compiled.dataSize > XD_FLOATS) {
         this.onError?.('Flame too complex for parameter buffer.');
         return;
       }
+      const pipelineStart = performance.now();
+      this.shaderProfiler.begin('pipeline creation');
       const module = this.device.createShaderModule({ code: this.compiled.wgsl });
       module.getCompilationInfo().then((info) => {
         for (const m of info.messages) {
@@ -638,6 +646,8 @@ export class FlameRenderer {
         layout: 'auto',
         compute: { module, entryPoint: 'main' },
       });
+      this.shaderProfiler.compiled(this.compiled.wgsl,generationMs,performance.now()-pipelineStart);
+      this.shaderProfiler.end();
       if (this.compiled.solid !== wasSolid) this.allocHistogram(); // histogram ↔ z-buffer set (rebuilds the bind group)
       else this.rebuildComputeBG();
     }
@@ -1324,11 +1334,12 @@ export class FlameRenderer {
     /** called between the render's chunks with the fraction of the requested samples plotted so far (0..1) */
     onProgress?: (frac: number) => void;
   }): Promise<Uint8ClampedArray<ArrayBuffer>> {
-    debugEvent('region start', {w:o.fullW,h:o.fullH,tileW:o.tileW,tileH:o.tileH,spp:o.spp});
+    if(this.flame) this.shaderProfiler.describe(this.flame);
+    debugEvent('region start', {shader:this.shaderProfiler.shader,w:o.fullW,h:o.fullH,tileW:o.tileW,tileH:o.tileH,spp:o.spp});
     this.regionDepth++;
     try {
       const result = await this.renderRegionInner(o); debugEvent('region complete'); return result;
-    } catch(e) { debugEvent('region error',String(e)); throw e;
+    } catch(e) { debugEvent('region error',{error:String(e),profile:this.shaderProfiler.context()}); this.shaderProfiler.active=null; throw e;
     } finally {
       this.regionDepth--;
       // a flame set while the region was in flight (assistant, playback, a second import…) applies now — unless an
@@ -1345,9 +1356,13 @@ export class FlameRenderer {
     const d = this.device;
     if (!this.flame || !this.computePipeline) throw new Error('No compiled flame.');
     this.checkDevice('export setup');
+    this.shaderProfiler.begin('preview drain');
     await d.queue.onSubmittedWorkDone();
     this.checkDevice('preview drain');
+    this.shaderProfiler.end();
+    this.shaderProfiler.begin('asset readiness');
     await this.ready();
+    this.shaderProfiler.end();
 
     const solid = this.solid;
     const cells = o.tileW * o.tileH;
@@ -1429,11 +1444,13 @@ export class FlameRenderer {
       for (let i = 0; i < nowP; i++) cp.dispatchWorkgroups(Math.ceil(this.nPoints / 256));
       cp.end();
       const started = performance.now();
+      this.shaderProfiler.begin('compute queue',{passes:nowP,iterations:exportIters,walkers:this.nPoints,workgroups:Math.ceil(this.nPoints/256),nominalIterations:nowP*perPass,remaining,target,chunk});
       d.queue.submit([enc.finish()]);
       // Wait between chunks so submissions stay short and the tab responsive.
       await d.queue.onSubmittedWorkDone();
       this.checkDevice('export compute completion');
       const elapsed = performance.now() - started;
+      this.shaderProfiler.end();
       if (elapsed > 60) {
         if (chunk > 1) chunk = Math.max(1, Math.floor(chunk / 2));
         else exportIters = Math.max(1, Math.floor(exportIters / 2));
@@ -1457,6 +1474,7 @@ export class FlameRenderer {
       { buffer: rb, bytesPerRow: bpr, rowsPerImage: o.tileH },
       { width: o.tileW, height: o.tileH },
     );
+    this.shaderProfiler.begin('tonemap and readback',{width:o.tileW,height:o.tileH});
     d.queue.submit([enc.finish()]);
     try {
     this.checkDevice('PNG readback');
@@ -1468,6 +1486,7 @@ export class FlameRenderer {
       out.set(src.subarray(y * bpr, y * bpr + o.tileW * 4), y * o.tileW * 4);
     }
     rb.unmap();
+    this.shaderProfiler.end();
     return out;
     } catch (e) {
       throw new Error('Export readback: ' + (e as Error).message);
