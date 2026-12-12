@@ -52,6 +52,15 @@ export interface RenderStats {
 
 export class FlameRenderer {
   private device!: GPUDevice;
+  private previewSerial = 0;
+  private previewCompleted = 0;
+  private previewFence = false;
+  private previewRecent: {id:number; shader:string; submitted:number; passes:number; iterations:number; walkers:number; workgroups:number; first:boolean}[] = [];
+  private previewLastShader = '';
+  private timeoutReported = false;
+  private previewEvidence() {
+    return {submitted:this.previewSerial,completedThrough:this.previewCompleted,outstanding:this.previewSerial-this.previewCompleted,fenceInFlight:this.previewFence,recent:this.previewRecent.map(v=>({...v,ageMs:performance.now()-v.submitted})),timeLimitS:this.timeLimitS,liveMs:this.liveMs};
+  }
   private debugLastProbe = 0;
   private debugLastCompletion = 0;
   private shaderProfiler = new ShaderProfiler();
@@ -60,7 +69,7 @@ export class FlameRenderer {
     const inspect = (v: unknown) => { if(typeof GPUBuffer !== 'undefined' && v instanceof GPUBuffer) buffers.add(v); };
     Object.values(this).forEach(inspect);
     for(const group of [this.solidLive,this.solidOff]) if(group) Object.values(group).forEach(inspect);
-    return {shaderProfile:this.shaderProfiler.snapshot(),width:this.width,height:this.height,oversample:this.oversample,targetSPP:this.targetQuality,exporting:this.exporting,regionDepth:this.regionDepth,lost:this.lostMessage,rawProbeMs:this.debugLastProbe,lastCompletionMonotonicMs:this.debugLastCompletion,gpuMs:this.gpuMs,probeInFlight:this.gpuProbeInFlight,referencedBuffers:buffers.size,referencedBufferBytes:[...buffers].reduce((n,b)=>n+b.size,0)};
+    return {previewEvidence:this.previewEvidence(),shaderProfile:this.shaderProfiler.snapshot(),width:this.width,height:this.height,oversample:this.oversample,targetSPP:this.targetQuality,exporting:this.exporting,regionDepth:this.regionDepth,lost:this.lostMessage,rawProbeMs:this.debugLastProbe,lastCompletionMonotonicMs:this.debugLastCompletion,gpuMs:this.gpuMs,probeInFlight:this.gpuProbeInFlight,referencedBuffers:buffers.size,referencedBufferBytes:[...buffers].reduce((n,b)=>n+b.size,0)};
   }
   private lostMessage: string | null = null;
   private checkDevice(stage: string) { if (this.lostMessage) throw new Error(`GPU device lost during ${stage}: ${this.lostMessage}. Reload WilderFire.`); }
@@ -239,7 +248,7 @@ export class FlameRenderer {
         maxStorageBuffersPerShaderStage: Math.min(Math.max(adapter.limits.maxStorageBuffersPerShaderStage, 8), 10),
       },
     });
-    void this.device.lost.then(info => { this.lostMessage = info.message || info.reason; debugCrash({reason:info.reason,message:info.message,profile:this.shaderProfiler.context()}); this.onError?.('GPU device lost: ' + this.lostMessage + ' — reload WilderFire'); });
+    void this.device.lost.then(info => { this.lostMessage = info.message || info.reason; debugCrash({reason:info.reason,message:info.message,profile:this.shaderProfiler.context(),previewEvidence:this.previewEvidence(),flame:this.flame}); this.onError?.('GPU device lost: ' + this.lostMessage + ' — reload WilderFire'); });
     this.device.addEventListener('uncapturederror', (e) => {
       debugEvent('GPU error', (e as GPUUncapturedErrorEvent).error.message); checkpoint();
       console.error('WebGPU error:', (e as GPUUncapturedErrorEvent).error.message);
@@ -1527,6 +1536,11 @@ export class FlameRenderer {
     const os2 = this.oversample * this.oversample;
     const spp = this.samples / Math.max(w * h * os2, 1);
     const timedOut = this.timeLimitS > 0 && this.liveMs >= this.timeLimitS * 1000;
+    if (timedOut && !this.timeoutReported) {
+      this.timeoutReported = true;
+      debugEvent('live render time limit', {limitS:this.timeLimitS,elapsedMs:this.liveMs,spp,shader:this.shaderProfiler.shader,previewEvidence:this.previewEvidence()});
+      checkpoint();
+    } else if (!timedOut) this.timeoutReported = false;
     const converged = spp >= this.targetQuality || timedOut;
     const accumulate = !this.paused && !converged;
     const stats = (samplesPerSec: number): RenderStats => ({ spp, samplesPerSec, paused: this.paused, converged, timedOut, elapsedS: this.liveMs / 1000, budgetScale: this.budgetScale, gpuMs: this.gpuMs });
@@ -1586,6 +1600,25 @@ export class FlameRenderer {
       }
       pass.end();
       this.device.queue.submit([cenc.finish()]);
+      const id = ++this.previewSerial;
+      const shader = this.shaderProfiler.shader;
+      const first = shader !== this.previewLastShader;
+      this.previewLastShader = shader;
+      this.previewRecent.push({id,shader,submitted:performance.now(),passes,iterations:iters,walkers:this.nPoints,workgroups:Math.ceil(this.nPoints/256),first});
+      if (this.previewRecent.length > 32) this.previewRecent.shift();
+      if (!this.previewFence) {
+        this.previewFence = true;
+        const start = performance.now();
+        this.device.queue.onSubmittedWorkDone().then(() => {
+          this.previewCompleted = id;
+          this.previewFence = false;
+          const ms = performance.now()-start;
+          if (first || ms > 200) debugEvent('preview compute fence',{id,shader,first,ms,passes,iterations:iters});
+        }, error => {
+          this.previewFence = false;
+          debugEvent('preview compute fence rejected',{id,shader,error:String(error)});
+        });
+      }
       // Probe the compute cost on frames whose queue holds no present from the previous frame (the queue
       // is FIFO, so a present ahead of the compute would be timed with it) — unless presents are cheap,
       // in which case every frame presents and the probe includes it, as it always did.
