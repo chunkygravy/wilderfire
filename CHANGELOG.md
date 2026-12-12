@@ -1,3 +1,7 @@
+## [0.2.4.1] — Development preview
+
+- Combine single-image Save and format selector into a compact split button with native dropdown. Keep compression controls and batch format selection unchanged.
+
 ## [0.2.4.0] — Development preview
 
 - Add PNG, JPEG and WebP still-image export for single and batch jobs, with persistent format and compression preferences. JPEG disables transparency; PNG retains embedded flame metadata. Validate encoded MIME type to avoid mislabeled fallback files.
