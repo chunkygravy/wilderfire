@@ -58,6 +58,7 @@ export class FlameRenderer {
   private frameFence = false;
   private calibratedShader = '';
   private calibrationIters = 1;
+  private calibrationFast = 0;
   private previewRecent: {id:number; shader:string; submitted:number; passes:number; iterations:number; walkers:number; workgroups:number; first:boolean}[] = [];
   private previewLastShader = '';
   private timeoutReported = false;
@@ -1567,6 +1568,7 @@ export class FlameRenderer {
     if (this.calibratedShader !== currentShader) {
       this.calibratedShader = currentShader;
       this.calibrationIters = 1;
+      this.calibrationFast = 0;
       debugEvent('preview calibration start', {shader:currentShader});
     }
     const iters = Math.max(1, Math.min(this.itersPerPass, this.calibrationIters));
@@ -1614,9 +1616,11 @@ export class FlameRenderer {
           const ms = performance.now()-start;
           if (this.calibratedShader === shader) {
             const target = Math.max(8, this.frameBudgetMs);
+            this.calibrationFast = ms < target * 0.7 ? this.calibrationFast + 1 : 0;
             const next = ms > target * 1.3
               ? Math.max(1, Math.floor(iters * Math.max(0.25, target / ms)))
-              : ms < target * 0.7 ? Math.min(this.itersPerPass, iters * 2) : iters;
+              : this.calibrationFast >= 4 ? Math.min(this.itersPerPass, iters + Math.max(1, Math.floor(iters / 4))) : iters;
+            if (next !== iters) this.calibrationFast = 0;
             if (next !== iters) debugEvent('preview calibration adjust',{shader,ms,from:iters,to:next});
             this.calibrationIters = next;
           }
