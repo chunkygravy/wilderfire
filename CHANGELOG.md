@@ -1,3 +1,8 @@
+## v0.2.5.4
+
+- Specialize weighting field noise functions by selected algorithm and retain only reachable helpers. Include field type in flame signature.
+- Slow preview calibration growth to reduce oscillation.
+
 ## v0.2.5.3
 
 - Calibrate live compute from one iteration per walker, adapt on completed queue latency, and bound live frame submissions including presentation.

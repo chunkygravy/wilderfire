@@ -108,8 +108,12 @@ function collectFuncs(layersAll: Layer[], dofDef: ReturnType<typeof dofShapeDef>
     }
   }
   // JWildfire weighting fields: FastNoise + wfieldValue (deduped item by item against the variation helpers)
-  if (layersAll.some((ly) => [...ly.xforms, ...(ly.final ? [ly.final] : []), ...ly.moreFinals].some((x) => x.wfield && WFIELD_TYPE_ORD[x.wfield.type]))) {
-    for (const [nm, text] of splitItems(WFIELD_WGSL)) {
+  const fieldTypes = new Set<number>();
+  for (const ly of layersAll) for (const x of [...ly.xforms, ...(ly.final ? [ly.final] : []), ...ly.moreFinals]) {
+    if (x.wfield && WFIELD_TYPE_ORD[x.wfield.type]) fieldTypes.add(WFIELD_TYPE_ORD[x.wfield.type]);
+  }
+  if (fieldTypes.size) {
+    for (const [nm, text] of specializedFieldItems(fieldTypes)) {
       if (seen.has('item:' + nm)) continue;
       seen.add('item:' + nm);
       parts.push(text);
@@ -127,6 +131,36 @@ function splitItems(blob: string): [string, string][] {
     if (m) out.push([m[1], c.trim()]);
   }
   return out;
+}
+
+/** Keep only noise functions reachable from the selected field algorithms. */
+function specializedFieldItems(types: Set<number>): [string, string][] {
+  const items = new Map(splitItems(WFIELD_WGSL));
+  const dispatcher = items.get('getNoise')!;
+  const wrapper = items.get('wfieldValue')!;
+  const ordinals = [0, 6, 8, 9, 2, 3, 4, 5, 0, 1, 7];
+  const cases = [...dispatcher.matchAll(/^    case (\d+): \{[\s\S]*?^    \}/gm)];
+  for (const type of types) {
+    const ordinal = ordinals[type];
+    const selected = cases.find(m => Number(m[1]) === ordinal);
+    if (!selected) throw new Error('Missing weighting field noise case: ' + type);
+    const prefix = dispatcher.slice(0, dispatcher.indexOf('  switch (*n).m_noiseType'));
+    const name = 'getNoiseWF' + type;
+    items.set(name, prefix.replace('fn getNoise(', 'fn ' + name + '(') + '  switch (*n).m_noiseType {\n' + selected[0] + '\n    default: { return 0.0; }\n  }\n}');
+    const begin = wrapper.indexOf('  switch type_ {');
+    const end = wrapper.indexOf('  fastNoise_prepare', begin);
+    items.set('wfieldValueWF' + type, (wrapper.slice(0, begin) + '  noise.m_noiseType = ' + ordinal + ';\n' + wrapper.slice(end)).replace('fn wfieldValue(', 'fn wfieldValueWF' + type + '(').replace('return getNoise(', 'return ' + name + '('));
+  }
+  const needed = new Set<string>();
+  const visit = (name: string) => {
+    if (needed.has(name)) return;
+    const item = items.get(name);
+    if (!item) return;
+    needed.add(name);
+    for (const token of item.match(/[A-Za-z_]\w*/g) ?? []) if (items.has(token)) visit(token);
+  };
+  for (const type of types) visit('wfieldValueWF' + type);
+  return [...items].filter(([name]) => needed.has(name));
 }
 
 function genXformFn(name: string, x: XForm, B: number, palBase: number, pzCond = '(P.flags & 1u) != 0u'): string {
@@ -235,7 +269,7 @@ ${snips}    ${output} = v;${zOut ? `\n    ${zOut} = pz_;` : ''}
   body += '  var zout = zin;\n';
   if (wf) {
     const wfArgs = `i32(${A(48)}), i32(${A(53)}), ${A(54)}, i32(${A(55)}), ${A(56)}, ${A(57)}, i32(${A(58)}), i32(${A(59)}), i32(${A(60)})`;
-    body += `  let wfp = select(vec3f(t0, zin), pin, ${A(49)} > 0.5);\n  let wfv = wfieldValue(${wfArgs}, wfp.x, wfp.y, wfp.z);\n  let wfAmp = 1.0 + wfv * ${A(50)};\n`;
+    body += `  let wfp = select(vec3f(t0, zin), pin, ${A(49)} > 0.5);\n  let wfv = wfieldValueWF${WFIELD_TYPE_ORD[wf.type]}(${wfArgs}, wfp.x, wfp.y, wfp.z);\n  let wfAmp = 1.0 + wfv * ${A(50)};\n`;
   }
   if (pre.length) body += genStage(pre, 't0', 't0', 'vec2f(0.0, 0.0)', 'zin', null);
   body += '  var vout = vec2f(0.0, 0.0);\n';
@@ -249,9 +283,9 @@ ${snips}    ${output} = v;${zOut ? `\n    ${zOut} = pz_;` : ''}
     tail = `  var out_ = vec3f(px3 + ${A(8)} + ${A(36)}, py2 + ${A(11)} + ${A(30)}, pz3 + ${A(33)} + ${A(39)});
   if (abs(${A(52)}) > 1e-9) {
     let ji = 0.1 * ${A(52)};
-    out_.x += wfieldValue(${wfArgs}, out_.x, out_.y, out_.z) * ji;
-    out_.y += wfieldValue(${wfArgs}, out_.y, out_.x, out_.z) * ji;
-    out_.z += wfieldValue(${wfArgs}, out_.z, out_.x, out_.y) * ji;
+    out_.x += wfieldValueWF${WFIELD_TYPE_ORD[wf.type]}(${wfArgs}, out_.x, out_.y, out_.z) * ji;
+    out_.y += wfieldValueWF${WFIELD_TYPE_ORD[wf.type]}(${wfArgs}, out_.y, out_.x, out_.z) * ji;
+    out_.z += wfieldValueWF${WFIELD_TYPE_ORD[wf.type]}(${wfArgs}, out_.z, out_.x, out_.y) * ji;
   }
   if (abs(${A(51)}) > 1e-9) { *cp = *cp * (1.0 + wfv * ${A(51)} * 0.1); }
   return out_;`;

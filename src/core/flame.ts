@@ -366,7 +366,7 @@ export function flameSignature(f: Flame): string {
   // (a subflame_wf instance's sub-flame is compiled into the kernel: its XML is part of the structure)
   // (a registry entry whose kernel code depends on the instance — a formula, a sub-flame — contributes its sigKey)
   const names = (l?: VarInstance[]) => (l ?? []).map((v) => v.name + (v.priority !== undefined ? '@' + v.priority : '') + (v.name === 'subflame_wf' ? '{' + strHash(v.res?.flame ?? '') + '}' : '') + (VARIATIONS[v.name]?.sigKey ? '{' + strHash(VARIATIONS[v.name].sigKey!(v)) + '}' : '')).join(',');
-  const sig = (x: XForm) => `${names(x.preVariations)}<${names(x.variations)}>${names(x.postVariations)}` + (x.colorType ? '~' + x.colorType : '') + (x.wfield ? `~wf(${x.wfield.params.map((p) => p.varName + '.' + p.paramName).join(',')})` : '');
+  const sig = (x: XForm) => `${names(x.preVariations)}<${names(x.variations)}>${names(x.postVariations)}` + (x.colorType ? '~' + x.colorType : '') + (x.wfield ? `~wf(${x.wfield.type}:${x.wfield.params.map((p) => p.varName + '.' + p.paramName).join(',')})` : '');
   return visibleLayers(f)
     .map((l) => l.xforms.map(sig).join('|') + '#' + [l.final, ...l.moreFinals].map((x) => (x ? sig(x) : '-')).join('#') + (l.smoothGradient ? '~smooth' : '') + (l.gradientMap ? `~gmap(${[l.gradientMap.hOffset, l.gradientMap.hScale, l.gradientMap.vOffset, l.gradientMap.vScale, l.gradientMap.lcolorAdd, l.gradientMap.lcolorScale].map((v) => +v.toPrecision(6)).join(',')})` : ''))
     .join('@@') + (visibleLayers(f).some((l) => [...l.xforms, l.final, ...l.moreFinals].some((x) => x?.colorMods?.some((v) => v !== 0))) ? '~mods' : '')
