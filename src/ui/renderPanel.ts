@@ -1,3 +1,4 @@
+import { debugEvent } from '../gpu/diagnostics';
 // Right panel — Render tab: camera, tonemap, quality, export.
 import { App, el, slider, signButton, signSpacer, toast, progressToast, type EngineState } from './common';
 import { flameToJSON } from '../core/flame';
@@ -634,6 +635,7 @@ export function buildRenderPanel(app: App, root: HTMLElement, filesRoot: HTMLEle
     const started = performance.now();
     let lastUpdate = 0;
     if (app.solo) app.setSolo(false); // exports always render the whole flame
+    debugEvent('image export start',{output:app.outputSize});
     r.exporting = true;
     // the file exists (empty) from the moment the dialog closed: say so while the tiles render and the PNG is written
     const busy = progressToast(`Rendering ${fullW}×${fullH} ${info.label} for ${target.name}… (file stays empty until written)`, () => controller.abort());
@@ -662,6 +664,7 @@ export function buildRenderPanel(app: App, root: HTMLElement, filesRoot: HTMLEle
     } catch (e) {
       toast(controller.signal.aborted ? 'Export cancelled.' : '⚠ ' + (e as Error).message + (/device.*lost/i.test((e as Error).message) ? ' — Reload WilderFire before retrying.' : ''), controller.signal.aborted ? 'info' : 'error');
     } finally {
+      debugEvent('image export end',{deviceLost:r.deviceLost});
       r.exporting = false;
       r.setFlame(app.flame);
       busy.close(); hiBtn.disabled = false; encoding.select.disabled = false;
