@@ -8,7 +8,7 @@ function read(key: string) { try { return localStorage.getItem(prefix+key) || ''
 function write(key: string, value: string) { try { localStorage.setItem(prefix+key,value); } catch(e) { storageError=String(e); } }
 function line(name: string, data: unknown) { return new Date().toISOString()+' +'+Math.round(performance.now()-started)+'ms '+name+' '+JSON.stringify(data); }
 export function debugEvent(name: string, data: unknown = {}) { events.push(line(name,data)); if(events.length>500) events.shift(); }
-export function report() { return ['WilderFire v0.2.5.0','Browser: '+navigator.userAgent,'Storage error: '+(storageError||'none'),'EVENTS',...events,'SNAPSHOTS',...samples].join('\n'); }
+export function report() { return ['WilderFire v0.2.5.1','Browser: '+navigator.userAgent,'Storage error: '+(storageError||'none'),'EVENTS',...events,'SNAPSHOTS',...samples].join('\n'); }
 export function checkpoint() { try { samples.push(line('snapshot',snapshot())); if(samples.length>720) samples.shift(); write('current',report()); } catch(e) { debugEvent('snapshot error',String(e)); } }
 export function debugCrash(data: unknown) { debugEvent('GPU DEVICE LOST',data); checkpoint(); write('crash',report()); }
 export function startDiagnostics(get: () => unknown) { if(active)return; active=true; snapshot=get; const old=read('current'); if(old)write('previous',old); debugEvent('session start'); checkpoint(); window.setInterval(checkpoint,5000); window.addEventListener('pagehide',checkpoint); document.addEventListener('visibilitychange',()=>{debugEvent('visibility',document.visibilityState);if(document.hidden)checkpoint();}); }
