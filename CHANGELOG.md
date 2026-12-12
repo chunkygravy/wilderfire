@@ -1,3 +1,7 @@
+## v0.2.5.1
+
+- Shader fingerprint, variation context, compilation timing, GPU adapter metadata and offscreen stage profiling. Records active workload on device loss; slow compute queue events and cumulative counters. No workload or recovery changes.
+
 ## v0.2.5.0
 
 - Local diagnostic journal with five-second snapshots, GPU errors and device loss reports, mutation/export events, and downloadable current/previous/crash logs. No recovery or rendering policy changes. Referenced buffer bytes are estimates, not physical GPU memory.
