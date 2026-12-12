@@ -1,3 +1,7 @@
+## v0.2.5.0
+
+- Local diagnostic journal with five-second snapshots, GPU errors and device loss reports, mutation/export events, and downloadable current/previous/crash logs. No recovery or rendering policy changes. Referenced buffer bytes are estimates, not physical GPU memory.
+
 ## [0.2.4.1] — Development preview
 
 - Combine single-image Save and format selector into a compact split button with native dropdown. Keep compression controls and batch format selection unchanged.

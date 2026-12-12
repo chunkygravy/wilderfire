@@ -1,3 +1,4 @@
+import { debugEvent } from '../gpu/diagnostics';
 // MutaGen: a 3×3 grid around the current flame (the centre), each neighbour a mutated copy rendered offscreen —
 // JWildfire's MutaGenController, with its typed mutations (core/mutations.ts), the "trend" (mutation type) and
 // strength controls, and its probe-based acceptance: a candidate must cover ≥ 32 % of a small render and differ
@@ -98,6 +99,7 @@ export function buildMutate(app: App) {
       }
       const adopt = (flame: Flame) => { if (filling) return; doClose(); app.setFlame(cloneFlame(flame)); };
       const r = app.renderer;
+      debugEvent('mutation start',{quality:q.id,size:CELL,spp:SPP,type,strength});
       r.exporting = true;
       try {
         await r.releaseOffscreenBuffers();
@@ -139,6 +141,7 @@ export function buildMutate(app: App) {
         }
         hint.textContent = `${done}/8 mutations · ${((performance.now() - started) / 1000).toFixed(1)} s · ${CELL}×${CELL} · ${SPP} SPP. Click a tile to adopt it.`;
       } catch (e) {
+        debugEvent('mutation error',String(e));
         const message = r.deviceLost ? 'GPU device lost. Reload WilderFire to recover.' : 'Mutation render failed: ' + String(e);
         hint.textContent = message;
         toast(message, 'error');
@@ -147,6 +150,7 @@ export function buildMutate(app: App) {
         filling = false;
         refreshBtn.disabled = false;
         qualitySel.disabled = false;
+        debugEvent('mutation end',{elapsedMs:performance.now()-started,deviceLost:r.deviceLost});
         r.exporting = false;
         if (!r.deviceLost) r.setFlame(app.flame);
       }

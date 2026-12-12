@@ -1,3 +1,4 @@
+import { debugEvent, debugCrash, checkpoint } from './diagnostics';
 // WebGPU progressive fractal-flame renderer.
 // One compute dispatch per frame runs the chaos game across N persistent points,
 // accumulating into an atomic RGBA histogram; a fullscreen pass tonemaps it.
@@ -50,6 +51,15 @@ export interface RenderStats {
 
 export class FlameRenderer {
   private device!: GPUDevice;
+  private debugLastProbe = 0;
+  private debugLastCompletion = 0;
+  diagnostics() {
+    const buffers = new Set<GPUBuffer>();
+    const inspect = (v: unknown) => { if(typeof GPUBuffer !== 'undefined' && v instanceof GPUBuffer) buffers.add(v); };
+    Object.values(this).forEach(inspect);
+    for(const group of [this.solidLive,this.solidOff]) if(group) Object.values(group).forEach(inspect);
+    return {width:this.width,height:this.height,oversample:this.oversample,targetSPP:this.targetQuality,exporting:this.exporting,regionDepth:this.regionDepth,lost:this.lostMessage,rawProbeMs:this.debugLastProbe,lastCompletionMonotonicMs:this.debugLastCompletion,gpuMs:this.gpuMs,probeInFlight:this.gpuProbeInFlight,referencedBuffers:buffers.size,referencedBufferBytes:[...buffers].reduce((n,b)=>n+b.size,0)};
+  }
   private lostMessage: string | null = null;
   private checkDevice(stage: string) { if (this.lostMessage) throw new Error(`GPU device lost during ${stage}: ${this.lostMessage}. Reload WilderFire.`); }
   private context!: GPUCanvasContext;
@@ -225,8 +235,9 @@ export class FlameRenderer {
         maxStorageBuffersPerShaderStage: Math.min(Math.max(adapter.limits.maxStorageBuffersPerShaderStage, 8), 10),
       },
     });
-    void this.device.lost.then(info => { this.lostMessage = info.message || info.reason; this.onError?.('GPU device lost: ' + this.lostMessage + ' — reload WilderFire'); });
+    void this.device.lost.then(info => { this.lostMessage = info.message || info.reason; debugCrash({reason:info.reason,message:info.message}); this.onError?.('GPU device lost: ' + this.lostMessage + ' — reload WilderFire'); });
     this.device.addEventListener('uncapturederror', (e) => {
+      debugEvent('GPU error', (e as GPUUncapturedErrorEvent).error.message); checkpoint();
       console.error('WebGPU error:', (e as GPUUncapturedErrorEvent).error.message);
       this.onError?.((e as GPUUncapturedErrorEvent).error.message);
     });
@@ -622,6 +633,7 @@ export class FlameRenderer {
           }
         }
       });
+      debugEvent('flame pipeline compile');
       this.computePipeline = this.device.createComputePipeline({
         layout: 'auto',
         compute: { module, entryPoint: 'main' },
@@ -1312,9 +1324,11 @@ export class FlameRenderer {
     /** called between the render's chunks with the fraction of the requested samples plotted so far (0..1) */
     onProgress?: (frac: number) => void;
   }): Promise<Uint8ClampedArray<ArrayBuffer>> {
+    debugEvent('region start', {w:o.fullW,h:o.fullH,tileW:o.tileW,tileH:o.tileH,spp:o.spp});
     this.regionDepth++;
     try {
-      return await this.renderRegionInner(o);
+      const result = await this.renderRegionInner(o); debugEvent('region complete'); return result;
+    } catch(e) { debugEvent('region error',String(e)); throw e;
     } finally {
       this.regionDepth--;
       // a flame set while the region was in flight (assistant, playback, a second import…) applies now — unless an
@@ -1561,6 +1575,7 @@ export class FlameRenderer {
         probing = true;
         const t0 = performance.now();
         this.device.queue.onSubmittedWorkDone().then(() => {
+          this.debugLastProbe = performance.now() - t0; this.debugLastCompletion = performance.now();
           const ms = Math.min(performance.now() - t0, 200); // capped: one stall must not poison the average for long
           this.gpuMs = this.gpuMs ? this.gpuMs * 0.8 + ms * 0.2 : ms;
           this.probeDoneT = performance.now();

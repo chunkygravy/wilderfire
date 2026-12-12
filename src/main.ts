@@ -1,3 +1,5 @@
+import { startDiagnostics, debugEvent } from './gpu/diagnostics';
+import { buildDiagnosticsPanel } from './ui/diagnosticsPanel';
 // WilderFire — GPU-native fractal flame editor for the browser.
 // Copyright © 2026 Andre Paquette. SPDX-License-Identifier: LGPL-2.1-or-later
 // See LICENSE and NOTICE.md (third-party material, notably JWildfire-derived code).
@@ -178,7 +180,7 @@ async function boot() {
   const secondaryTools = el('div', 'toolbar-secondary');
   secondaryTools.append(shareBtn, saveBtn, libBtn, triBtn, themeBtn, aboutBtn);
   const secondaryRow = el('div', 'toolbar-secondary-row');
-  const versionLabel = el('span', 'build-version', 'v0.2.4.1');
+  const versionLabel = el('span', 'build-version', 'v0.2.5.0');
   secondaryRow.append(versionLabel, secondaryTools);
   const nameRow = el('div', 'toolbar-name');
   nameRow.append(nameInp, provEl);
@@ -254,6 +256,7 @@ async function boot() {
   // ---------- Renderer ----------
   const renderer = new FlameRenderer(canvas);
   app.renderer = renderer;
+  startDiagnostics(() => ({...renderer.diagnostics(),output:app.outputSize}));
   const saved = loadAutosave();
   app.flame = saved ? restoreFlame(saved as { flame: unknown }, PRESETS[0].make()) : PRESETS[0].make();
 
@@ -315,7 +318,7 @@ async function boot() {
     overlay.sync();
   };
 
-  renderer.onError = (msg) => { toast('⚠ ' + msg, 'error'); };
+  renderer.onError = (msg) => { debugEvent('renderer error',msg); toast('⚠ ' + msg, 'error'); };
   renderer.onFrame = (s) => {
     const mps = s.samplesPerSec / 1e6;
     const fraction = s.converged && !s.timedOut ? 1 : Math.min(1, Math.max(0, s.spp / Math.max(1, renderer.targetQuality)));
@@ -330,6 +333,7 @@ async function boot() {
   const overlay = buildOverlay(app, overlayCanvas, wrap);
   buildTransformsPanel(app, bodies[0]);
   buildRenderPanel(app, bodies[1], bodies[4]);
+  buildDiagnosticsPanel(bodies[1]);
   buildPalettePanel(app, bodies[2]);
   const anim = buildAnimPanel(app, bodies[3], overlay);
   app.anim = { addKey: () => anim.addKey(), play: () => anim.play(), stop: () => anim.stop(), keyCount: () => anim.keys.length };
