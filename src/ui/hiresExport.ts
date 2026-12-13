@@ -146,7 +146,13 @@ export async function renderHiRes(renderer: FlameRenderer, flame: Flame, o: HiRe
   o.onPlan?.({ tileW, tileH, count: tilesX*tilesY, ...budget, gpuMaxCells: limits.maxCells });
   const single = tilesX === 1 && tilesY === 1;
   debugEvent('export tile plan',{fullW,fullH,tileW,tileH,tilesX,tilesY,count:tilesX*tilesY,pad:single?0:PAD,maxCells:budget.maxCells,nominalSamples:fullW*fullH*o.spp*tilesX*tilesY});
+  // Explicit opt-in for first device tests; ordinary exports retain the proven path.
+  const enabled = new URLSearchParams(location.search).get('sharedExport') === '1';
+  const shared = enabled && !single && !o.motionBlur
+    ? await renderer.prepareSharedExport(fullW,fullH,o.spp,o.signal,f=>o.onProgress?.(f*0.95)) : null;
+  debugEvent('shared export selection',{enabled,active:!!shared});
   let n = 0;
+  try {
   for (let ty = 0; ty < tilesY; ty++) {
     for (let tx = 0; tx < tilesX; tx++) {
       if (o.signal?.aborted) throw new DOMException('Export cancelled', 'AbortError');
@@ -163,8 +169,8 @@ export async function renderHiRes(renderer: FlameRenderer, flame: Flame, o: HiRe
         ? await (await import('./motionBlur')).renderMotionBlurred(renderer, flame, o.motionBlur, fullW, fullH, o.spp, o.transparent)
         : await renderer.renderRegion({
           fullW, fullH, tileX: x0 - pad, tileY: y0 - pad,
-          tileW: pw, tileH: ph, spp: o.spp, transparent: o.transparent, signal: o.signal,
-          onProgress: o.onProgress && ((f) => o.onProgress!((tileIdx + f) / tiles)),
+          tileW: pw, tileH: ph, spp: o.spp, transparent: o.transparent, signal: o.signal, shared:shared??undefined,
+          onProgress: o.onProgress && ((f) => o.onProgress!(shared ? 0.95+0.05*(tileIdx+f)/tiles : (tileIdx + f) / tiles)),
         });
       const img = single ? new ImageData(px, tw, th) : new ImageData(tw, th);
       if (!single) {
@@ -177,8 +183,10 @@ export async function renderHiRes(renderer: FlameRenderer, flame: Flame, o: HiRe
       n++;
       debugEvent('export tile complete',{index:n,total:tiles,elapsedMs:performance.now()-tileStarted});
       o.onTile?.(n, tilesX * tilesY);
+      if(shared)o.onProgress?.(0.95+0.05*n/(tilesX*tilesY));
     }
   }
+  } finally { if(shared)for(const b of shared.banks)b.destroy(); }
   const blob = await new Promise<Blob | null>((res) => out.toBlob(res, info.mime, o.compression ?? 0.95));
   if (!blob || blob.type !== info.mime) throw new Error(info.label + ' encoding failed or is unsupported by this browser');
   if (format !== 'png') return blob;
