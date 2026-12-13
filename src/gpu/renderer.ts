@@ -247,21 +247,22 @@ export class FlameRenderer {
   private _exporting = false;
   get exporting(): boolean { return this._exporting; }
   set exporting(v: boolean) {
+    if (v === this._exporting) return;
     const wasExporting = this._exporting;
     this._exporting = v;
     const epoch = ++this.exportResumeEpoch;
     if (v) this.exportResumeFence = false;
+    if (!v && this.pendingFlame && !this.regionDepth && !this.lostMessage) { const f = this.pendingFlame; this.pendingFlame = null; this.setFlame(f); }
     if (!v && wasExporting && !this.lostMessage) {
       this.exportResumeFence = true;
       debugEvent('export resume drain start');
       this.device.queue.onSubmittedWorkDone().then(() => {
-        if (epoch !== this.exportResumeEpoch) return;
+        if (epoch !== this.exportResumeEpoch || this.lostMessage) return;
         this.exportResumeFence = false;
         this.lastT = 0;
         debugEvent('export resume drain complete');
       }, error => { debugEvent('export resume drain rejected',{error:String(error)}); });
     }
-    if (!v && this.pendingFlame && !this.regionDepth) { const f = this.pendingFlame; this.pendingFlame = null; this.setFlame(f); }
   }
   /** Offscreen renders in flight (renderRegion). A setFlame that arrives meanwhile is deferred: the region's command
    *  buffers bind the pipeline they were built for, and swapping the kernel under them made the next chunk dispatch the
@@ -1526,8 +1527,8 @@ export class FlameRenderer {
     }
 
     // Layer cutoffs are compiled for the full population; preserve multi-layer and solid sampling.
-    const walkers = !solid && visibleLayers(this.flame).length === 1 && o.mutationWalkers
-      ? Math.min(this.nPoints, Math.max(256, Math.ceil(o.mutationWalkers / 256) * 256)) : this.nPoints;
+    const walkers = !solid && visibleLayers(this.flame).length === 1
+      ? Math.min(this.nPoints, Math.max(256, Math.ceil((o.mutationWalkers ?? 16384) / 256) * 256)) : this.nPoints;
     const fuse = o.probe && !solid ? 50 : 200;
     this.reseedPoints(fuse, walkers);
     debugEvent('region walker budget', {walkers,fuse,requestedSPP:o.spp,nominalTarget:o.spp*o.fullW*o.fullH+this.fuseDebt});
@@ -1540,6 +1541,8 @@ export class FlameRenderer {
     let done = 0;
     let chunk = 1;
     let first = true;
+    const regionStarted = performance.now();
+    let submissions = 0, queueMs = 0, peakMs = 0;
     while (remaining > 0) {
       if (o.signal?.aborted) throw new DOMException('Export cancelled', 'AbortError');
       exportIters = Math.min(exportIters, Math.max(1, Math.ceil(remaining / walkers)));
@@ -1570,11 +1573,12 @@ export class FlameRenderer {
       this.checkDevice('export compute completion');
       const elapsed = performance.now() - started;
       this.shaderProfiler.end();
+      submissions++; queueMs += elapsed; peakMs = Math.max(peakMs, elapsed);
       if (elapsed > 60) {
         if (chunk > 1) chunk = Math.max(1, Math.floor(chunk / 2));
         else exportIters = Math.max(1, Math.floor(exportIters / 2));
       } else if (elapsed < 20 && !collecting) {
-        if (exportIters < this.itersPerPass) exportIters = Math.min(this.itersPerPass, exportIters + 4);
+        if (exportIters < this.itersPerPass) exportIters = Math.min(this.itersPerPass, exportIters + Math.max(1, Math.floor(exportIters / 4)));
         else chunk = Math.min(16, chunk + 1);
       }
       this.rememberCalibration(this.regionCalibration,calibrationKey,exportIters);
@@ -1582,6 +1586,7 @@ export class FlameRenderer {
       if (o.signal?.aborted) throw new DOMException('Export cancelled', 'AbortError');
     }
 
+    debugEvent('region throughput summary',{walkers,submissions,queueMs,peakMs,nominalIterations:target-remaining,elapsedMs:performance.now()-regionStarted,nominalPerSec:(target-remaining)*1000/Math.max(1,performance.now()-regionStarted)});
     if (solid && this.shadowCasters() > 0) this.offShadowsReady = true;
     this.writeUniforms(done / (o.fullW * o.fullH), tile, o.transparent, exportIters);
     const bpr = Math.ceil((o.tileW * 4) / 256) * 256;
@@ -1606,6 +1611,10 @@ export class FlameRenderer {
       out.set(src.subarray(y * bpr, y * bpr + o.tileW * 4), y * o.tileW * 4);
     }
     rb.unmap();
+    let nonzero = 0, alphaNonzero = 0;
+    for (let i=0;i<out.length;i+=4) { if(out[i] || out[i+1] || out[i+2] || out[i+3]) nonzero++; if(out[i+3]) alphaNonzero++; }
+    debugEvent('region pixel validation',{pixels:out.length/4,nonzero,alphaNonzero,transparent:!!o.transparent});
+    this.checkDevice('copied PNG pixels');
     this.shaderProfiler.end();
     return out;
     } catch (e) {
@@ -1734,7 +1743,7 @@ export class FlameRenderer {
           if (generation === this.previewGeneration && this.calibratedShader === calibrationKey) {
             const target = Math.max(8, this.frameBudgetMs);
             this.latencyEMA = this.latencyEMA ? this.latencyEMA*0.8+ms*0.2 : ms;
-            this.calibrationFast = this.latencyEMA < target * 0.8 ? this.calibrationFast + 1 : 0;
+            this.calibrationFast = this.latencyEMA * (iters + Math.max(1, Math.floor(iters / 4))) / iters < target * 1.2 ? this.calibrationFast + 1 : 0;
             const next = ms > target * 2.5 || this.latencyEMA > target * 1.3
               ? Math.max(1, Math.min(iters - 1, Math.floor(iters * Math.max(0.25, Math.min(1, target / Math.max(ms, this.latencyEMA))))))
               : this.calibrationFast >= 8 ? Math.min(this.itersPerPass, iters + Math.max(1, Math.floor(iters / 4))) : iters;
