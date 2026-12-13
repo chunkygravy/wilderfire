@@ -1538,7 +1538,7 @@ export class FlameRenderer {
     debugEvent('region walker budget', {walkers,fuse,requestedSPP:o.spp,nominalTarget:o.spp*o.fullW*o.fullH+this.fuseDebt});
     const tile = { tileX: o.tileX, tileY: o.tileY, fullW: o.fullW, fullH: o.fullH, tileW: o.tileW, tileH: o.tileH };
     const calibrationKey = this.shaderProfiler.shader + ':' + walkers;
-    let exportIters = Math.max(1, Math.min(this.itersPerPass, this.regionCalibration.get(calibrationKey) ?? 1));
+    let exportIters = Math.max(1, Math.min(o.tileW < o.fullW || o.tileH < o.fullH ? this.itersPerPass : 8, this.itersPerPass, this.regionCalibration.get(calibrationKey) ?? 1));
     // enough passes for spp plotted samples per pixel on top of the fuse iterations
     const target = Math.max(2 * walkers * exportIters, o.spp * o.fullW * o.fullH + this.fuseDebt);
     let remaining = target;
@@ -1583,11 +1583,11 @@ export class FlameRenderer {
       submissions++; queueMs += elapsed; peakMs = Math.max(peakMs, elapsed);
       queueEMA = queueEMA ? queueEMA * 0.85 + elapsed * 0.15 : elapsed;
       stableFast = queueEMA < queueTarget && elapsed < 60 ? stableFast + 1 : 0;
-      if (elapsed > 120 || queueEMA > 60) {
+      if (tiledExport ? (elapsed > 120 || queueEMA > 60) : elapsed > 60) {
         if (chunk > 1) chunk = Math.max(1, Math.floor(chunk / 2));
         else exportIters = Math.max(1, Math.floor(exportIters / 2));
         stableFast = 0; queueEMA = 0;
-      } else if (stableFast >= 8 && !collecting) {
+      } else if ((tiledExport ? stableFast >= 8 : elapsed < 20) && !collecting) {
         stableFast = 0; queueEMA = 0;
         if (exportIters < this.itersPerPass) exportIters = Math.min(this.itersPerPass, exportIters + Math.max(1, Math.floor(exportIters / 4)));
         else chunk = Math.min(16, chunk + 1);
