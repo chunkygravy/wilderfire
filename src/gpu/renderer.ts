@@ -73,7 +73,7 @@ export class FlameRenderer {
     const inspect = (v: unknown) => { if(typeof GPUBuffer !== 'undefined' && v instanceof GPUBuffer) buffers.add(v); };
     Object.values(this).forEach(inspect);
     for(const group of [this.solidLive,this.solidOff]) if(group) Object.values(group).forEach(inspect);
-    return {requestedPreviewWalkers:this.previewWalkers,activePreviewWalkers:this.activePreviewWalkers,previewLatencyEMA:this.latencyEMA,previewEvidence:this.previewEvidence(),shaderProfile:this.shaderProfiler.snapshot(),width:this.width,height:this.height,oversample:this.oversample,targetSPP:this.targetQuality,exporting:this.exporting,regionDepth:this.regionDepth,lost:this.lostMessage,rawProbeMs:this.debugLastProbe,lastCompletionMonotonicMs:this.debugLastCompletion,gpuMs:this.gpuMs,probeInFlight:this.gpuProbeInFlight,referencedBuffers:buffers.size,referencedBufferBytes:[...buffers].reduce((n,b)=>n+b.size,0)};
+    return {previewFPS:this.previewFPS,presentedFrames:this.presentedFrames,completedPresentations:this.completedPresentations,requestedPreviewWalkers:this.previewWalkers,activePreviewWalkers:this.activePreviewWalkers,previewLatencyEMA:this.latencyEMA,previewEvidence:this.previewEvidence(),shaderProfile:this.shaderProfiler.snapshot(),width:this.width,height:this.height,oversample:this.oversample,targetSPP:this.targetQuality,exporting:this.exporting,regionDepth:this.regionDepth,lost:this.lostMessage,rawProbeMs:this.debugLastProbe,lastCompletionMonotonicMs:this.debugLastCompletion,gpuMs:this.gpuMs,probeInFlight:this.gpuProbeInFlight,referencedBuffers:buffers.size,referencedBufferBytes:[...buffers].reduce((n,b)=>n+b.size,0)};
   }
   private lostMessage: string | null = null;
   private checkDevice(stage: string) { if (this.lostMessage) throw new Error(`GPU device lost during ${stage}: ${this.lostMessage}. Reload WilderFire.`); }
@@ -177,6 +177,13 @@ export class FlameRenderer {
 
   nPoints = 1 << 16;
   previewWalkers = 65536;
+  previewFPS = 0; // 0 = existing adaptive cadence; -1 = unrestricted
+  private presentedFrames = 0;
+  private finalPreviewPending = false;
+  private completedPresentations = 0;
+  private presentationWindowStart = 0;
+  private presentationWindowCount = 0;
+  setPreviewFPS(n:number) { if ([-1,0,1,2,5,10,15,30].includes(n) && n !== this.previewFPS) { this.previewFPS=n; this.presentationWindowStart=0; this.presentationWindowCount=0; debugEvent('preview fps setting',{fps:n}); } }
   private activePreviewWalkers = 65536;
   private previewGeneration = 0;
   private latencyEMA = 0;
@@ -187,7 +194,7 @@ export class FlameRenderer {
     const p=this.perfWindow; const now=performance.now(); if (!p.start) p.start=now-ms;
     p.dispatches++; p.nominal+=nominal; p.samples+=samples; p.sumMs+=ms; p.maxMs=Math.max(p.maxMs,ms);
     const elapsed=now-p.start;
-    if(elapsed>=5000) { debugEvent('preview throughput',{shader,walkers,elapsedMs:elapsed,dispatches:p.dispatches,nominalIterations:p.nominal,postFuseIterations:p.samples,nominalPerSec:p.nominal*1000/elapsed,postFusePerSec:p.samples*1000/elapsed,meanFenceMs:p.sumMs/p.dispatches,maxFenceMs:p.maxMs,spp:this.samples/Math.max(1,this.width*this.height*this.oversample**2),presentMs:this.presentMs}); this.perfWindow={start:now,dispatches:0,nominal:0,samples:0,sumMs:0,maxMs:0}; }
+    if(elapsed>=5000) { debugEvent('preview throughput',{shader,walkers,elapsedMs:elapsed,dispatches:p.dispatches,nominalIterations:p.nominal,postFuseIterations:p.samples,nominalPerSec:p.nominal*1000/elapsed,postFusePerSec:p.samples*1000/elapsed,meanFenceMs:p.sumMs/p.dispatches,maxFenceMs:p.maxMs,spp:this.samples/Math.max(1,this.width*this.height*this.oversample**2),presentMs:this.presentMs,previewFPS:this.previewFPS,presentedFrames:this.presentedFrames,completedPresentations:this.completedPresentations}); this.perfWindow={start:now,dispatches:0,nominal:0,samples:0,sumMs:0,maxMs:0}; }
   }
   itersPerPass = 64;
   /** Adaptive preview budget: on a heavy kernel (many layers × variations) a full pass can take longer than a
@@ -794,6 +801,9 @@ export class FlameRenderer {
     this.needsPresent = this.paused;
     this.activePreviewWalkers = this.desiredPreviewWalkers();
     this.previewGeneration++;
+    this.finalPreviewPending = true;
+    this.presentationWindowStart=0;
+    this.presentationWindowCount=0;
     this.perfWindow={start:0,dispatches:0,nominal:0,samples:0,sumMs:0,maxMs:0};
     this.reseedPoints(100, this.activePreviewWalkers); // live: a shorter fuse keeps drags snappy (exports use the full 200)
     const enc = this.device.createCommandEncoder();
@@ -1635,7 +1645,7 @@ export class FlameRenderer {
 
     // Idle: converged (or paused) and nothing to redraw → do no GPU work at all.
     // The canvas keeps its last presented frame. invalidate() wakes us up.
-    if (!accumulate && !this.needsPresent) {
+    if (!accumulate && !this.needsPresent && !this.finalPreviewPending) {
       this.onFrame?.(stats(0));
       return;
     }
@@ -1738,7 +1748,8 @@ export class FlameRenderer {
     // the new one has reached minDisplaySpp — a WebGPU canvas keeps its last
     // frame as long as we don't fetch a new current texture.
     const sppAfter = this.samples / Math.max(w * h, 1);
-    const due = performance.now() - this.lastPresentT >= 2 * this.presentMs - 1;
+    const interval = this.previewFPS === 0 ? Math.max(0,2*this.presentMs-1) : this.previewFPS < 0 ? 0 : 1000/this.previewFPS;
+    const due = performance.now() - this.lastPresentT >= interval;
     // ...and a flame too heavy to reach minDisplaySpp between two resets would freeze the view for the
     // whole drag, so show what there is once the frozen image gets this old.
     const stale = performance.now() - this.lastPresentT > 500;
@@ -1750,6 +1761,8 @@ export class FlameRenderer {
       this.needsPresent = false;
       this.lastPresentT = performance.now();
       this.device.queue.submit([enc.finish()]);
+      this.presentedFrames++;
+      this.finalPreviewPending = accumulate;
       if (probing) {
         // this present follows the probed compute in the queue: its own cost is the gap between the two
         // completions (callbacks that arrive in the same batch say nothing — skipped, and a run of skips
@@ -1767,6 +1780,15 @@ export class FlameRenderer {
       this.device.queue.onSubmittedWorkDone().then(() => {
         this.frameFence = false;
         const ms = performance.now() - started;
+        if (present) {
+          this.completedPresentations++;
+          const now=performance.now();
+          if (generation !== this.previewGeneration) return;
+          if (!this.presentationWindowStart) this.presentationWindowStart=started;
+          this.presentationWindowCount++;
+          const elapsed=now-this.presentationWindowStart;
+          if(elapsed>=5000) { debugEvent('preview presentation rate',{fpsLimit:this.previewFPS,completed:this.presentationWindowCount,elapsedMs:elapsed,completedFPS:this.presentationWindowCount*1000/elapsed,frameDrainMs:ms,presentEstimateMs:this.presentMs}); this.presentationWindowStart=now; this.presentationWindowCount=0; }
+        }
         if (ms > 200) debugEvent('preview frame drain',{shader:currentShader,ms,present});
       }, error => { this.frameFence = false; debugEvent('preview frame drain rejected',{error:String(error)}); });
     }
