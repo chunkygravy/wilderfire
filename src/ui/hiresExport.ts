@@ -84,6 +84,7 @@ export interface HiResOpts {
   onTile?: (done: number, total: number) => void;
   /** called while rendering with the overall fraction done (tiles finished + the current tile's progress, 0..1) */
   onProgress?: (frac: number) => void;
+  onStage?: (stage: 'shared' | 'tiles' | 'finalize' | 'encoding') => void;
   /** set `signal.aborted` to stop after the current tile (an AbortError is thrown) */
   signal?: AbortSignal;
   /** motion curves to embed with the flame in the PNG */
@@ -146,11 +147,12 @@ export async function renderHiRes(renderer: FlameRenderer, flame: Flame, o: HiRe
   o.onPlan?.({ tileW, tileH, count: tilesX*tilesY, ...budget, gpuMaxCells: limits.maxCells });
   const single = tilesX === 1 && tilesY === 1;
   debugEvent('export tile plan',{fullW,fullH,tileW,tileH,tilesX,tilesY,count:tilesX*tilesY,pad:single?0:PAD,maxCells:budget.maxCells,nominalSamples:fullW*fullH*o.spp*tilesX*tilesY});
-  // Explicit opt-in for first device tests; ordinary exports retain the proven path.
-  const enabled = new URLSearchParams(location.search).get('sharedExport') === '1';
+  // Automatically use shared accumulation when eligible; explicit opt-out for comparisons.
+  const enabled = new URLSearchParams(location.search).get('sharedExport') !== '0';
   const shared = enabled && !single && !o.motionBlur
-    ? await renderer.prepareSharedExport(fullW,fullH,o.spp,o.signal,f=>o.onProgress?.(f*0.95)) : null;
+    ? await renderer.prepareSharedExport(fullW,fullH,o.spp,o.signal,f=>{o.onStage?.('shared');o.onProgress?.(f*0.95);}) : null;
   debugEvent('shared export selection',{enabled,active:!!shared});
+  o.onStage?.(shared?'finalize':'tiles');
   let n = 0;
   try {
   for (let ty = 0; ty < tilesY; ty++) {
@@ -187,6 +189,7 @@ export async function renderHiRes(renderer: FlameRenderer, flame: Flame, o: HiRe
     }
   }
   } finally { if(shared)for(const b of shared.banks)b.destroy(); }
+  o.onStage?.('encoding');
   const blob = await new Promise<Blob | null>((res) => out.toBlob(res, info.mime, o.compression ?? 0.95));
   if (!blob || blob.type !== info.mime) throw new Error(info.label + ' encoding failed or is unsupported by this browser');
   if (format !== 'png') return blob;
