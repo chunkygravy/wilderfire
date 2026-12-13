@@ -1,3 +1,7 @@
+## v0.2.6.5
+- Dynamic shared histogram banks, experimental 64 MiB aggregate budget, automatic eligibility and explicit opt-out.
+- Shared compute and finalization progress labels; adjusted shared dispatch calibration.
+
 ## v0.2.6.4
 
 - Experimental opt-in two-bank shared GPU histogram for eligible non-solid tiled exports (`?sharedExport=1`).
