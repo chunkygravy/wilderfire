@@ -93,6 +93,9 @@ export class FlameRenderer {
   private filtKey = '';
 
   private computePipeline: GPUComputePipeline | null = null;
+  private pipelineReady: Promise<void> = Promise.resolve();
+  private pipelineEpoch = 0;
+  private pipelineFailure: Error | null = null;
   private renderPipeline!: GPURenderPipeline; // pass B → canvas
   private pipeA!: GPURenderPipeline;           // pass A → mid texture
   private tmModule!: GPUShaderModule;
@@ -193,7 +196,7 @@ export class FlameRenderer {
   /** Wall-clock limit on the live view, seconds of accumulation since the last reset (0 = none). Whichever
    *  of the two caps comes first stops the render — a heavy flame that would take minutes to reach the
    *  quality cap stops here instead of keeping the GPU at full load. Exports ignore it. */
-  timeLimitS = 30;
+  timeLimitS = 0;
   private liveMs = 0;
   /** Live-preview cap on the DE estimator radius (px); exports use the flame's full radius. */
   deLiveCap = 6;
@@ -655,14 +658,41 @@ export class FlameRenderer {
         }
       });
       debugEvent('flame pipeline compile');
-      this.computePipeline = this.device.createComputePipeline({
-        layout: 'auto',
-        compute: { module, entryPoint: 'main' },
-      });
+      const epoch = ++this.pipelineEpoch;
+      this.computePipeline = null;
+      this.pipelineFailure = null;
       this.shaderProfiler.compiled(this.compiled.wgsl,generationMs,performance.now()-pipelineStart);
       this.shaderProfiler.end();
-      if (this.compiled.solid !== wasSolid) this.allocHistogram(); // histogram ↔ z-buffer set (rebuilds the bind group)
-      else this.rebuildComputeBG();
+      const shader = this.shaderProfiler.shader;
+      const drainStart = performance.now();
+      debugEvent('pipeline precompile drain start', {shader,epoch});
+      this.pipelineReady = (async () => {
+        try {
+          await this.device.queue.onSubmittedWorkDone();
+          if (epoch !== this.pipelineEpoch) return;
+          this.checkDevice('pipeline precompile drain');
+          debugEvent('pipeline precompile drain complete', {shader,epoch,ms:performance.now()-drainStart});
+          const start = performance.now();
+          debugEvent('async pipeline compile start', {shader,epoch});
+          const pipeline = await this.device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint:'main'}});
+          if (epoch !== this.pipelineEpoch) return;
+          debugEvent('async pipeline compile complete', {shader,epoch,ms:performance.now()-start});
+          const initStart = performance.now();
+          debugEvent('pipeline initialization drain start', {shader,epoch});
+          await this.device.queue.onSubmittedWorkDone();
+          if (epoch !== this.pipelineEpoch) return;
+          this.checkDevice('pipeline initialization');
+          debugEvent('pipeline initialization drain complete', {shader,epoch,ms:performance.now()-initStart});
+          this.computePipeline = pipeline;
+          this.rebuildComputeBG();
+        } catch (e) {
+          if (epoch !== this.pipelineEpoch) return;
+          this.pipelineFailure = new Error(String(e));
+          debugEvent('async pipeline failure', {shader,epoch,error:String(e)});
+          this.onError?.(String(e));
+        }
+      })();
+      if (this.compiled.solid !== wasSolid) this.allocHistogram();
     }
     if (this.compiled.usesMesh) this.ensureMeshes(flame); // (writeData sees 0 faces for meshes still loading)
     if (this.compiled.usesPset) this.ensurePointSets(flame);
@@ -1274,7 +1304,14 @@ export class FlameRenderer {
     });
   }
 
+  private async awaitPipeline(): Promise<void> {
+    let pending: Promise<void>;
+    do { pending = this.pipelineReady; await pending; } while (pending !== this.pipelineReady);
+    if (this.pipelineFailure) throw this.pipelineFailure;
+  }
+
   async ready(): Promise<void> {
+    await this.awaitPipeline();
     if (!this.flame || !this.compiled?.usesMesh) return;
     const keys = flameMeshKeys({ layers: kernelLayers(this.flame) });
     await Promise.all(keys.map(ensureMesh));
@@ -1367,6 +1404,7 @@ export class FlameRenderer {
     onProgress?: (frac: number) => void;
   }): Promise<Uint8ClampedArray<ArrayBuffer>> {
     const d = this.device;
+    await this.awaitPipeline();
     if (!this.flame || !this.computePipeline) throw new Error('No compiled flame.');
     this.checkDevice('export setup');
     this.shaderProfiler.begin('preview drain');
