@@ -1,3 +1,9 @@
+## v0.2.6.3
+
+- Tune tiled export dispatch calibration and retain useful calibration across tiles.
+- Report tile plan, per-tile duration and rolling ETA.
+- Retain 24 MiB Adreno 6xx budget and full per-tile sample density; shared accumulation remains future work.
+
 ## v0.2.6.2
 
 - Experimental 24 MiB Adreno 6xx export tile budget; preserve full output dimensions.
