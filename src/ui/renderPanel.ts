@@ -665,11 +665,13 @@ export function buildRenderPanel(app: App, root: HTMLElement, filesRoot: HTMLEle
     // the file exists (empty) from the moment the dialog closed: say so while the tiles render and the PNG is written
     const busy = progressToast(`Rendering ${fullW}×${fullH} ${info.label} for ${target.name}… (file stays empty until written)`, () => controller.abort());
     let etaRate = 0, etaTime = performance.now(), etaFraction = 0, tileCount = 1, tileDone = 0;
+    let stage: 'shared' | 'tiles' | 'finalize' | 'encoding' = 'tiles';
     try {
       const tl = app.flame.motionBlur ? app.timeline() : null;
       const blob = await renderHiRes(r, app.flame, {
         w: fullW, h: fullH, spp, transparent, format, compression, signal: controller.signal, curves: app.getCurves(),
         ...(tl ? { motionBlur: { evalAt: tl.evalAt, t: tl.t0, fps: 25 } } : {}),
+        onStage: (next) => { stage = next; if(next==='encoding') busy.set('Encoding image…',1); },
         onPlan: (plan) => { tileCount = plan.count; },
         onTile: (n, total) => {
           tileDone = n;
@@ -688,7 +690,8 @@ export function buildRenderPanel(app: App, root: HTMLElement, filesRoot: HTMLEle
           }
           const eta = etaRate > 0 && f > 0.005 ? Math.ceil((1-f)/etaRate) : 0;
           const timing = ` — ${Math.floor(elapsed/60)}m ${Math.floor(elapsed%60)}s elapsed${eta ? `, ~${Math.floor(eta/60)}m ${eta%60}s left` : ''}`;
-          busy.set(`Hi-res: ${fullW}×${fullH} · tile ${Math.min(tileDone+1,tileCount)}/${tileCount} · ${pct}%${timing}`, f);
+          const phase = stage === 'shared' ? `Computing ${tileCount} shared tiles` : `${stage === 'finalize' ? 'Finalizing' : 'Rendering'} tile ${Math.min(tileDone+1,tileCount)}/${tileCount}`;
+          busy.set(`Hi-res: ${fullW}×${fullH} · ${phase} · ${pct}%${timing}`, f);
         },
       });
       busy.set('Saving ' + info.label + '…', 1);
