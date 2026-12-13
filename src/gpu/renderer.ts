@@ -179,6 +179,7 @@ export class FlameRenderer {
   previewWalkers = 65536;
   previewFPS = 0; // 0 = existing adaptive cadence; -1 = unrestricted
   private presentedFrames = 0;
+  private finalPreviewPending = false;
   private completedPresentations = 0;
   private presentationWindowStart = 0;
   private presentationWindowCount = 0;
@@ -800,6 +801,7 @@ export class FlameRenderer {
     this.needsPresent = this.paused;
     this.activePreviewWalkers = this.desiredPreviewWalkers();
     this.previewGeneration++;
+    this.finalPreviewPending = true;
     this.presentationWindowStart=0;
     this.presentationWindowCount=0;
     this.perfWindow={start:0,dispatches:0,nominal:0,samples:0,sumMs:0,maxMs:0};
@@ -1643,7 +1645,7 @@ export class FlameRenderer {
 
     // Idle: converged (or paused) and nothing to redraw → do no GPU work at all.
     // The canvas keeps its last presented frame. invalidate() wakes us up.
-    if (!accumulate && !this.needsPresent) {
+    if (!accumulate && !this.needsPresent && !this.finalPreviewPending) {
       this.onFrame?.(stats(0));
       return;
     }
@@ -1760,6 +1762,7 @@ export class FlameRenderer {
       this.lastPresentT = performance.now();
       this.device.queue.submit([enc.finish()]);
       this.presentedFrames++;
+      this.finalPreviewPending = accumulate;
       if (probing) {
         // this present follows the probed compute in the queue: its own cost is the gap between the two
         // completions (callbacks that arrive in the same batch say nothing — skipped, and a run of skips
@@ -1780,6 +1783,7 @@ export class FlameRenderer {
         if (present) {
           this.completedPresentations++;
           const now=performance.now();
+          if (generation !== this.previewGeneration) return;
           if (!this.presentationWindowStart) this.presentationWindowStart=started;
           this.presentationWindowCount++;
           const elapsed=now-this.presentationWindowStart;
