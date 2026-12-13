@@ -1538,7 +1538,7 @@ export class FlameRenderer {
     debugEvent('region walker budget', {walkers,fuse,requestedSPP:o.spp,nominalTarget:o.spp*o.fullW*o.fullH+this.fuseDebt});
     const tile = { tileX: o.tileX, tileY: o.tileY, fullW: o.fullW, fullH: o.fullH, tileW: o.tileW, tileH: o.tileH };
     const calibrationKey = this.shaderProfiler.shader + ':' + walkers;
-    let exportIters = Math.max(1, Math.min(8, this.itersPerPass, this.regionCalibration.get(calibrationKey) ?? 1));
+    let exportIters = Math.max(1, Math.min(this.itersPerPass, this.regionCalibration.get(calibrationKey) ?? 1));
     // enough passes for spp plotted samples per pixel on top of the fuse iterations
     const target = Math.max(2 * walkers * exportIters, o.spp * o.fullW * o.fullH + this.fuseDebt);
     let remaining = target;
@@ -1547,6 +1547,9 @@ export class FlameRenderer {
     let first = true;
     const regionStarted = performance.now();
     let submissions = 0, queueMs = 0, peakMs = 0;
+    let stableFast = 0, queueEMA = 0;
+    const tiledExport = !solid && !o.mutationWalkers && (o.tileW < o.fullW || o.tileH < o.fullH);
+    const queueTarget = tiledExport ? 40 : 20;
     while (remaining > 0) {
       if (o.signal?.aborted) throw new DOMException('Export cancelled', 'AbortError');
       exportIters = Math.min(exportIters, Math.max(1, Math.ceil(remaining / walkers)));
@@ -1578,19 +1581,23 @@ export class FlameRenderer {
       const elapsed = performance.now() - started;
       this.shaderProfiler.end();
       submissions++; queueMs += elapsed; peakMs = Math.max(peakMs, elapsed);
-      if (elapsed > 60) {
+      queueEMA = queueEMA ? queueEMA * 0.85 + elapsed * 0.15 : elapsed;
+      stableFast = queueEMA < queueTarget && elapsed < 60 ? stableFast + 1 : 0;
+      if (elapsed > 120 || queueEMA > 60) {
         if (chunk > 1) chunk = Math.max(1, Math.floor(chunk / 2));
         else exportIters = Math.max(1, Math.floor(exportIters / 2));
-      } else if (elapsed < 20 && !collecting) {
+        stableFast = 0; queueEMA = 0;
+      } else if (stableFast >= 8 && !collecting) {
+        stableFast = 0; queueEMA = 0;
         if (exportIters < this.itersPerPass) exportIters = Math.min(this.itersPerPass, exportIters + Math.max(1, Math.floor(exportIters / 4)));
         else chunk = Math.min(16, chunk + 1);
       }
-      this.rememberCalibration(this.regionCalibration,calibrationKey,exportIters);
+      if (remaining > walkers * exportIters * 2) this.rememberCalibration(this.regionCalibration,calibrationKey,exportIters);
       o.onProgress?.(Math.min(1, 1 - remaining / target));
       if (o.signal?.aborted) throw new DOMException('Export cancelled', 'AbortError');
     }
 
-    debugEvent('region throughput summary',{walkers,submissions,queueMs,peakMs,nominalIterations:target-remaining,elapsedMs:performance.now()-regionStarted,nominalPerSec:(target-remaining)*1000/Math.max(1,performance.now()-regionStarted)});
+    debugEvent('region throughput summary',{walkers,submissions,queueMs,peakMs,nominalIterations:target-remaining,tiledExport,queueTarget,elapsedMs:performance.now()-regionStarted,nominalPerSec:(target-remaining)*1000/Math.max(1,performance.now()-regionStarted)});
     if (!solid && !o.mutationWalkers) {
       const bytes = Math.min(need, 65536);
       const probe = d.createBuffer({size:bytes,usage:GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
