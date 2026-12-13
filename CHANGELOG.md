@@ -1,3 +1,9 @@
+## v0.2.5.9
+
+- Experimental live presentation FPS selector (Auto, 1/2/5/10/15/30, Unlimited), default Auto each session.
+- Count submitted and completed preview presentations and report completed presentation rate.
+- Ensure final presentation after accumulation stops; preserve bounded queue and compute calibration.
+
 ## v0.2.5.8
 
 - Add persistent live preview walker selection, with full population fallback for solid and multilayer flames.
