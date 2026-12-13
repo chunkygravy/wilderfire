@@ -240,6 +240,8 @@ export class FlameRenderer {
   private hasPresented = false;
   oversample = 1;       // 1 or 2 — supersampled histogram, box-downsampled in tonemap
   private maxHistBytes = 128 << 20;
+  private exportBudgetBytes = Infinity;
+  private calibrationCooldown = 0;
 
   private samples = 0;
   private paused = false;
@@ -294,6 +296,7 @@ export class FlameRenderer {
     const wantBind = Math.min(adapter.limits.maxStorageBufferBindingSize, 1 << 30);
     const wantBuf = Math.min(adapter.limits.maxBufferSize, 1 << 30);
     this.maxHistBytes = Math.min(wantBind, wantBuf);
+    if (adapter.info?.architecture === 'adreno-6xx') this.exportBudgetBytes = 24 << 20;
     this.device = await adapter.requestDevice({
       requiredLimits: {
         maxStorageBufferBindingSize: wantBind,
@@ -1335,7 +1338,8 @@ export class FlameRenderer {
   exportTileLimit(): { maxCells: number; maxSide: number } {
     const lim = this.device.limits;
     const perCell = this.solid ? Math.max(SOLID_PAY_WORDS * 4, SOLID_CELL_BYTES) : HIST_CELL_BYTES;
-    const budget = Math.min(this.maxHistBytes, lim.maxStorageBufferBindingSize, lim.maxBufferSize);
+    const budget = Math.min(this.maxHistBytes, this.exportBudgetBytes, lim.maxStorageBufferBindingSize, lim.maxBufferSize);
+    debugEvent('export tile budget',{budget,perCell});
     const maxCells = Math.floor(Math.min(budget / perCell, lim.maxBufferSize / 4 /* rgba8 readback */, 268_000_000 /* 2D canvas / ImageData sanity */));
     return { maxCells, maxSide: lim.maxTextureDimension2D };
   }
@@ -1480,7 +1484,7 @@ export class FlameRenderer {
     const solid = this.solid;
     const cells = o.tileW * o.tileH;
     const need = (solid ? 1 : cells) * HIST_CELL_BYTES;
-    if (!this.offHist || this.offHistSize < need) {
+    if (!this.offHist || this.offHistSize < need || this.offHistSize > Math.max(need, this.exportBudgetBytes)) {
       this.offHist?.destroy();
       // COPY_SRC: dev readbacks of the raw raster (renderCheck-style numeric debugging) — without it a
       // copyBufferToBuffer readback silently returns zeros (same trap as the solid buffers, 2026-08-18)
@@ -1587,6 +1591,22 @@ export class FlameRenderer {
     }
 
     debugEvent('region throughput summary',{walkers,submissions,queueMs,peakMs,nominalIterations:target-remaining,elapsedMs:performance.now()-regionStarted,nominalPerSec:(target-remaining)*1000/Math.max(1,performance.now()-regionStarted)});
+    if (!solid && !o.mutationWalkers) {
+      const bytes = Math.min(need, 65536);
+      const probe = d.createBuffer({size:bytes,usage:GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
+      try {
+        const enc = d.createCommandEncoder();
+        const offset = Math.floor((need-bytes)/32)*16;
+        enc.copyBufferToBuffer(this.offHist,offset,probe,0,bytes);
+        d.queue.submit([enc.finish()]);
+        await probe.mapAsync(GPUMapMode.READ);
+        this.checkDevice('histogram probe');
+        const words = new Uint32Array(probe.getMappedRange());
+        let nonzeroWords=0; for(const word of words) if(word) nonzeroWords++;
+        debugEvent('export histogram sample',{offset,bytes,nonzeroWords,histogramBytes:this.offHistSize});
+        probe.unmap();
+      } finally { probe.destroy(); }
+    }
     if (solid && this.shadowCasters() > 0) this.offShadowsReady = true;
     this.writeUniforms(done / (o.fullW * o.fullH), tile, o.transparent, exportIters);
     const bpr = Math.ceil((o.tileW * 4) / 256) * 256;
@@ -1615,6 +1635,7 @@ export class FlameRenderer {
     for (let i=0;i<out.length;i+=4) { if(out[i] || out[i+1] || out[i+2] || out[i+3]) nonzero++; if(out[i+3]) alphaNonzero++; }
     debugEvent('region pixel validation',{pixels:out.length/4,nonzero,alphaNonzero,transparent:!!o.transparent});
     this.checkDevice('copied PNG pixels');
+    if (!o.transparent && alphaNonzero === 0) throw new Error('Invalid opaque GPU readback: all alpha values are zero');
     this.shaderProfiler.end();
     return out;
     } catch (e) {
@@ -1690,6 +1711,7 @@ export class FlameRenderer {
     if (this.calibratedShader !== calibrationKey) {
       this.calibratedShader = calibrationKey;
       this.latencyEMA = 0;
+      this.calibrationCooldown = 0;
       this.calibrationIters = Math.max(1,Math.min(this.itersPerPass,this.previewCalibration.get(calibrationKey) ?? 1));
       this.calibrationFast = 0;
       debugEvent('preview calibration start', {shader:currentShader,walkers});
@@ -1743,11 +1765,12 @@ export class FlameRenderer {
           if (generation === this.previewGeneration && this.calibratedShader === calibrationKey) {
             const target = Math.max(8, this.frameBudgetMs);
             this.latencyEMA = this.latencyEMA ? this.latencyEMA*0.8+ms*0.2 : ms;
-            this.calibrationFast = this.latencyEMA * (iters + Math.max(1, Math.floor(iters / 4))) / iters < target * 1.2 ? this.calibrationFast + 1 : 0;
+            this.calibrationCooldown = Math.max(0,this.calibrationCooldown-1);
+            this.calibrationFast = this.calibrationCooldown === 0 && this.latencyEMA * (iters + Math.max(1, Math.floor(iters / 4))) / iters < target * 0.95 ? this.calibrationFast + 1 : 0;
             const next = ms > target * 2.5 || this.latencyEMA > target * 1.3
               ? Math.max(1, Math.min(iters - 1, Math.floor(iters * Math.max(0.25, Math.min(1, target / Math.max(ms, this.latencyEMA))))))
-              : this.calibrationFast >= 8 ? Math.min(this.itersPerPass, iters + Math.max(1, Math.floor(iters / 4))) : iters;
-            if (next !== iters) this.calibrationFast = 0;
+              : this.calibrationFast >= 24 ? Math.min(this.itersPerPass, iters + Math.max(1, Math.floor(iters / 4))) : iters;
+            if (next !== iters) { this.calibrationFast = 0; this.latencyEMA = 0; this.calibrationCooldown = next < iters ? 64 : 16; }
             if (next !== iters) debugEvent('preview calibration adjust',{shader,ms,from:iters,to:next});
             this.calibrationIters = next;
             this.rememberCalibration(this.previewCalibration,calibrationKey,next);

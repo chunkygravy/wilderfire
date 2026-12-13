@@ -1,3 +1,9 @@
+## v0.2.6.2
+
+- Experimental 24 MiB Adreno 6xx export tile budget; preserve full output dimensions.
+- Sample offscreen histogram before tonemapping; reject opaque zero-alpha readbacks.
+- Preview calibration cooldown and conservative growth.
+
 ## v0.2.6.1
 
 - Experimental 16,384 walkers for single-layer non-solid offscreen exports; retain mutation budgets and full solid/multilayer populations.
