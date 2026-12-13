@@ -407,18 +407,32 @@ export function buildRenderPanel(app: App, root: HTMLElement, filesRoot: HTMLEle
   const restartBtn = el('button', '', '↻ Re-render');
   restartBtn.onclick = () => app.renderer.resetAccumulation();
   const resetBtn = el('button', '', '↺ Reset');
-  resetBtn.title = 'Put every Engine setting back to its default: Draft mode (Balanced speed, preview hold 10, DE r ≤ 6, 1× oversampling, cap 1000), adaptive budget on, stop after 30 s, and resume if paused';
+  resetBtn.title = 'Put every Engine setting back to its default: Draft mode (Balanced speed, preview hold 10, DE r ≤ 6, 1× oversampling, cap 1000), adaptive budget on, no time limit, and resume if paused';
   resetBtn.onclick = () => {
     for (const k of [LS_MODE, LS_ADAPT, LS_TIME]) localStorage.removeItem(k);
     adaptChk.checked = true; adaptChk.onchange!(new Event('change'));
-    tIn.value = '30'; tIn.onchange!(new Event('change'));
+    tIn.value = '0'; tIn.onchange!(new Event('change'));
     modeSel.value = 'draft'; applyMode('draft');
     app.renderer.setPaused(false); pauseBtn.textContent = '⏸ Pause';
     app.renderer.resetAccumulation();
   };
   const pRow = el('div', 'btn-row');
   pRow.append(pauseBtn, restartBtn, resetBtn);
-  perf.append(modeRow, speedRow, holdS.root, deS.root, deCurveS.root, deLiveRow, osRow, qRow, tRow, adaptRow, pRow);
+  const walkerRow = el('div','row');
+  const walkerSel = el('select') as HTMLSelectElement;
+  const walkerKey = 'wilderfire.render.previewWalkers';
+  for (const n of [4096,8192,16384,32768,65536]) {
+    const option = el('option','',n.toLocaleString()) as HTMLOptionElement;
+    option.value=String(n); walkerSel.append(option);
+  }
+  const savedWalkers=localStorage.getItem(walkerKey) ?? '65536';
+  walkerSel.value=[...walkerSel.options].some(o=>o.value===savedWalkers)?savedWalkers:'65536';
+  app.renderer.setPreviewWalkers(Number(walkerSel.value));
+  walkerSel.onchange=()=>{localStorage.setItem(walkerKey,walkerSel.value);app.renderer.setPreviewWalkers(Number(walkerSel.value));};
+  walkerSel.title='Live preview only; solid and multilayer flames retain 65,536 walkers. Changing population restarts accumulation.';
+  walkerRow.append(el('label','','Preview walkers'),walkerSel);
+  resetBtn.addEventListener('click',()=>{walkerSel.value='65536';walkerSel.onchange!(new Event('change'));});
+  perf.append(modeRow, speedRow, walkerRow, holdS.root, deS.root, deCurveS.root, deLiveRow, osRow, qRow, tRow, adaptRow, pRow);
 
   const LS_MODE = 'wilderfire.render.mode';
   const MODES: Record<string, { speed: string; hold: number; deLive: string; os: string; q: string }> = {
