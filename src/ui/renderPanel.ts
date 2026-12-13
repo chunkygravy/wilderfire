@@ -376,7 +376,7 @@ export function buildRenderPanel(app: App, root: HTMLElement, filesRoot: HTMLEle
   tIn.type = 'number'; tIn.min = '0'; tIn.max = '3600'; tIn.step = '5'; tIn.style.width = '5em';
   const LS_TIME = 'wilderfire.render.timeLimit';
   const savedT = parseFloat(localStorage.getItem(LS_TIME) ?? '');
-  app.renderer.timeLimitS = Number.isFinite(savedT) && savedT >= 0 ? savedT : 30;
+  app.renderer.timeLimitS = Number.isFinite(savedT) && savedT >= 0 ? savedT : 0;
   tIn.value = String(app.renderer.timeLimitS);
   tIn.onchange = () => {
     const v = Math.max(0, Math.min(3600, parseFloat(tIn.value) || 0));
