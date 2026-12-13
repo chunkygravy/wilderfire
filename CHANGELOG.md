@@ -1,3 +1,9 @@
+## v0.2.5.7
+
+- Reduce active walkers for single-layer non-solid mutation probes (4096), Fast/Balanced thumbnails (8192), Detailed thumbnails (16384).
+- Preserve full walker population for solid, multi-layer, live and export rendering; retain allocated buffers and shader pipeline compatibility.
+- Account for active walker count in reseeding, sample budget, dispatch and calibration; clamp final iteration count and log region walker budgets.
+
 ## v0.2.5.6
 
 - Cache up to 12 exact WGSL compute pipelines per renderer and retain measured preview/offscreen iteration calibration.

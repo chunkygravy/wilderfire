@@ -34,7 +34,7 @@ export function buildMutate(app: App) {
   async function render(flame: Flame, w: number, h: number, spp: number): Promise<Uint8ClampedArray<ArrayBuffer>> {
     const r = app.renderer;
     r.setFlame(flame);
-    return r.renderRegion({ fullW: w, fullH: h, tileX: 0, tileY: 0, tileW: w, tileH: h, spp, transparent: false, probe: w === PROBE_W && h === PROBE_H && spp === PROBE_SPP });
+    return r.renderRegion({ fullW: w, fullH: h, tileX: 0, tileY: 0, tileW: w, tileH: h, spp, transparent: false, probe: w === PROBE_W && h === PROBE_H && spp === PROBE_SPP, mutationWalkers: w === PROBE_W && h === PROBE_H ? 4096 : w >= 240 ? 16384 : 8192 });
   }
 
   async function open() {
