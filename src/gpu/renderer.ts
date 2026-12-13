@@ -742,11 +742,11 @@ export class FlameRenderer {
     this.fuseDebt -= paid;
     return iters - paid;
   }
-  private reseedPoints(fuse = 200) {
-    this.fuseDebt = fuse * this.nPoints;
-    const pts = new Float32Array(this.nPoints * 4);
-    const rng = new Uint32Array(this.nPoints * 2); // [state, prev xform]
-    for (let i = 0; i < this.nPoints; i++) {
+  private reseedPoints(fuse = 200, walkers = this.nPoints) {
+    this.fuseDebt = fuse * walkers;
+    const pts = new Float32Array(walkers * 4);
+    const rng = new Uint32Array(walkers * 2); // [state, prev xform]
+    for (let i = 0; i < walkers; i++) {
       pts[i * 4] = Math.random() * 2 - 1;      // x
       pts[i * 4 + 1] = Math.random() * 2 - 1;  // y
       pts[i * 4 + 2] = 0;                      // z
@@ -756,9 +756,9 @@ export class FlameRenderer {
     }
     this.device.queue.writeBuffer(this.ptsBuf, 0, pts);
     this.device.queue.writeBuffer(this.rngBuf, 0, rng);
-    if (this.compiled?.usesMods) this.device.queue.writeBuffer(this.modsBuf, 0, new Float32Array(this.nPoints * 4)); // JWildfire starts every point with zero modifiers
-    if (this.compiled?.usesMat) this.device.queue.writeBuffer(this.matsBuf, 0, Float32Array.from({ length: this.nPoints }, () => Math.random())); // JWildfire: p.material = random()
-    if (this.compiled?.usesCarry) this.device.queue.writeBuffer(this.crgbBuf, 0, Float32Array.from({ length: this.nPoints * 4 }, (_, i) => (i & 3) === 3 ? 0.5 : 0)); // JWildfire: a new point's redColor/greenColor/blueColor are 0 (black on the palette scale)
+    if (this.compiled?.usesMods) this.device.queue.writeBuffer(this.modsBuf, 0, new Float32Array(walkers * 4)); // JWildfire starts every point with zero modifiers
+    if (this.compiled?.usesMat) this.device.queue.writeBuffer(this.matsBuf, 0, Float32Array.from({ length: walkers }, () => Math.random())); // JWildfire: p.material = random()
+    if (this.compiled?.usesCarry) this.device.queue.writeBuffer(this.crgbBuf, 0, Float32Array.from({ length: walkers * 4 }, (_, i) => (i & 3) === 3 ? 0.5 : 0)); // JWildfire: a new point's redColor/greenColor/blueColor are 0 (black on the palette scale)
   }
 
   /** Something tone-related changed (or the view): redraw even when the
@@ -1391,7 +1391,7 @@ export class FlameRenderer {
   async renderRegion(o: {
     fullW: number; fullH: number;
     tileX: number; tileY: number; tileW: number; tileH: number;
-    spp: number; transparent?: boolean; signal?: AbortSignal; probe?: boolean;
+    spp: number; transparent?: boolean; signal?: AbortSignal; probe?: boolean; mutationWalkers?: number;
     /** called between the render's chunks with the fraction of the requested samples plotted so far (0..1) */
     onProgress?: (frac: number) => void;
   }): Promise<Uint8ClampedArray<ArrayBuffer>> {
@@ -1411,7 +1411,7 @@ export class FlameRenderer {
   private async renderRegionInner(o: {
     fullW: number; fullH: number;
     tileX: number; tileY: number; tileW: number; tileH: number;
-    spp: number; transparent?: boolean; signal?: AbortSignal; probe?: boolean;
+    spp: number; transparent?: boolean; signal?: AbortSignal; probe?: boolean; mutationWalkers?: number;
     onProgress?: (frac: number) => void;
   }): Promise<Uint8ClampedArray<ArrayBuffer>> {
     const d = this.device;
@@ -1475,22 +1475,28 @@ export class FlameRenderer {
       this.offTexH = o.tileH;
     }
 
-    this.reseedPoints(o.probe && !solid ? 50 : 200);
+    // Layer cutoffs are compiled for the full population; preserve multi-layer and solid sampling.
+    const walkers = !solid && visibleLayers(this.flame).length === 1 && o.mutationWalkers
+      ? Math.min(this.nPoints, Math.max(256, Math.ceil(o.mutationWalkers / 256) * 256)) : this.nPoints;
+    const fuse = o.probe && !solid ? 50 : 200;
+    this.reseedPoints(fuse, walkers);
+    debugEvent('region walker budget', {walkers,fuse,requestedSPP:o.spp,nominalTarget:o.spp*o.fullW*o.fullH+this.fuseDebt});
     const tile = { tileX: o.tileX, tileY: o.tileY, fullW: o.fullW, fullH: o.fullH, tileW: o.tileW, tileH: o.tileH };
-    const calibrationKey = this.shaderProfiler.shader;
+    const calibrationKey = this.shaderProfiler.shader + ':' + walkers;
     let exportIters = Math.max(1, Math.min(8, this.itersPerPass, this.regionCalibration.get(calibrationKey) ?? 1));
     // enough passes for spp plotted samples per pixel on top of the fuse iterations
-    const target = Math.max(2 * this.nPoints * exportIters, o.spp * o.fullW * o.fullH + this.fuseDebt);
+    const target = Math.max(2 * walkers * exportIters, o.spp * o.fullW * o.fullH + this.fuseDebt);
     let remaining = target;
     let done = 0;
     let chunk = 1;
     let first = true;
     while (remaining > 0) {
       if (o.signal?.aborted) throw new DOMException('Export cancelled', 'AbortError');
-      const perPass = this.nPoints * exportIters;
+      exportIters = Math.min(exportIters, Math.max(1, Math.ceil(remaining / walkers)));
+      const perPass = walkers * exportIters;
       // solid shadows: until enough points have plotted (fuse + SHADOW_BOUNDS_ITERS per walker) the kernel only
       // collects the light-space bounds (mode 1) — short chunks so little is lost to that phase
-      const collecting = this.shadowCasters() > 0 && !this.offShadowsReady && done < this.nPoints * FlameRenderer.SHADOW_BOUNDS_ITERS;
+      const collecting = this.shadowCasters() > 0 && !this.offShadowsReady && done < walkers * FlameRenderer.SHADOW_BOUNDS_ITERS;
       this.shadowMode = collecting ? 1 : 2;
       this.checkDevice('export compute');
       const nowP = Math.min(collecting ? 1 : chunk, Math.ceil(remaining / perPass));
@@ -1504,10 +1510,10 @@ export class FlameRenderer {
       const cp = enc.beginComputePass();
       cp.setPipeline(pipeline);
       cp.setBindGroup(0, computeBG);
-      for (let i = 0; i < nowP; i++) cp.dispatchWorkgroups(Math.ceil(this.nPoints / 256));
+      for (let i = 0; i < nowP; i++) cp.dispatchWorkgroups(Math.ceil(walkers / 256));
       cp.end();
       const started = performance.now();
-      this.shaderProfiler.begin('compute queue',{passes:nowP,iterations:exportIters,walkers:this.nPoints,workgroups:Math.ceil(this.nPoints/256),nominalIterations:nowP*perPass,remaining,target,chunk});
+      this.shaderProfiler.begin('compute queue',{passes:nowP,iterations:exportIters,walkers:walkers,workgroups:Math.ceil(walkers/256),nominalIterations:nowP*perPass,remaining,target,chunk});
       d.queue.submit([enc.finish()]);
       // Wait between chunks so submissions stay short and the tab responsive.
       await d.queue.onSubmittedWorkDone();
