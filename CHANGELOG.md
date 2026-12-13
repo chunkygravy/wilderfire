@@ -1,3 +1,10 @@
+## v0.2.5.6
+
+- Cache up to 12 exact WGSL compute pipelines per renderer and retain measured preview/offscreen iteration calibration.
+- Shorten non-solid mutation acceptance probe burn-in from 200 to 50 iterations per walker; final thumbnails and exports unchanged.
+- Default live timeout to zero in render settings; preserve explicit saved preferences.
+- Sample repetitive compute diagnostic events and retain up to 1000 events.
+
 ## v0.2.5.5
 
 - Await asynchronous flame pipeline compilation and distinguish precompile and initialization queue drains.
