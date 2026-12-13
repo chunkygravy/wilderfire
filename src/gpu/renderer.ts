@@ -95,6 +95,13 @@ export class FlameRenderer {
   private computePipeline: GPUComputePipeline | null = null;
   private pipelineReady: Promise<void> = Promise.resolve();
   private pipelineEpoch = 0;
+  private pipelineCache = new Map<string, GPUComputePipeline>();
+  private previewCalibration = new Map<string, number>();
+  private regionCalibration = new Map<string, number>();
+  private rememberCalibration(map: Map<string, number>, key: string, value: number) {
+    map.delete(key); map.set(key,value);
+    if (map.size > 64) map.delete(map.keys().next().value!);
+  }
   private pipelineFailure: Error | null = null;
   private renderPipeline!: GPURenderPipeline; // pass B → canvas
   private pipeA!: GPURenderPipeline;           // pass A → mid texture
@@ -648,8 +655,10 @@ export class FlameRenderer {
       }
       const pipelineStart = performance.now();
       this.shaderProfiler.begin('pipeline creation');
-      const module = this.device.createShaderModule({ code: this.compiled.wgsl });
-      module.getCompilationInfo().then((info) => {
+      const code = this.compiled.wgsl;
+      const cached = this.pipelineCache.get(code);
+      const module = cached ? null : this.device.createShaderModule({ code });
+      module?.getCompilationInfo().then((info) => {
         for (const m of info.messages) {
           if (m.type === 'error') {
             console.error('WGSL error:', m.message, `line ${m.lineNum}`);
@@ -674,9 +683,11 @@ export class FlameRenderer {
           debugEvent('pipeline precompile drain complete', {shader,epoch,ms:performance.now()-drainStart});
           const start = performance.now();
           debugEvent('async pipeline compile start', {shader,epoch});
-          const pipeline = await this.device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint:'main'}});
+          const pipeline = cached ?? await this.device.createComputePipelineAsync({layout:'auto',compute:{module:module!,entryPoint:'main'}});
           if (epoch !== this.pipelineEpoch) return;
-          debugEvent('async pipeline compile complete', {shader,epoch,ms:performance.now()-start});
+          this.pipelineCache.delete(code); this.pipelineCache.set(code,pipeline);
+          if (this.pipelineCache.size > 12) this.pipelineCache.delete(this.pipelineCache.keys().next().value!);
+          debugEvent(cached ? 'pipeline cache hit' : 'async pipeline compile complete', {shader,epoch,ms:performance.now()-start,cacheSize:this.pipelineCache.size});
           const initStart = performance.now();
           debugEvent('pipeline initialization drain start', {shader,epoch});
           await this.device.queue.onSubmittedWorkDone();
@@ -1380,7 +1391,7 @@ export class FlameRenderer {
   async renderRegion(o: {
     fullW: number; fullH: number;
     tileX: number; tileY: number; tileW: number; tileH: number;
-    spp: number; transparent?: boolean; signal?: AbortSignal;
+    spp: number; transparent?: boolean; signal?: AbortSignal; probe?: boolean;
     /** called between the render's chunks with the fraction of the requested samples plotted so far (0..1) */
     onProgress?: (frac: number) => void;
   }): Promise<Uint8ClampedArray<ArrayBuffer>> {
@@ -1400,7 +1411,7 @@ export class FlameRenderer {
   private async renderRegionInner(o: {
     fullW: number; fullH: number;
     tileX: number; tileY: number; tileW: number; tileH: number;
-    spp: number; transparent?: boolean; signal?: AbortSignal;
+    spp: number; transparent?: boolean; signal?: AbortSignal; probe?: boolean;
     onProgress?: (frac: number) => void;
   }): Promise<Uint8ClampedArray<ArrayBuffer>> {
     const d = this.device;
@@ -1464,9 +1475,10 @@ export class FlameRenderer {
       this.offTexH = o.tileH;
     }
 
-    this.reseedPoints();
+    this.reseedPoints(o.probe && !solid ? 50 : 200);
     const tile = { tileX: o.tileX, tileY: o.tileY, fullW: o.fullW, fullH: o.fullH, tileW: o.tileW, tileH: o.tileH };
-    let exportIters = Math.max(1, Math.min(8, this.itersPerPass));
+    const calibrationKey = this.shaderProfiler.shader;
+    let exportIters = Math.max(1, Math.min(8, this.itersPerPass, this.regionCalibration.get(calibrationKey) ?? 1));
     // enough passes for spp plotted samples per pixel on top of the fuse iterations
     const target = Math.max(2 * this.nPoints * exportIters, o.spp * o.fullW * o.fullH + this.fuseDebt);
     let remaining = target;
@@ -1509,6 +1521,7 @@ export class FlameRenderer {
         if (exportIters < this.itersPerPass) exportIters = Math.min(this.itersPerPass, exportIters + 4);
         else chunk = Math.min(16, chunk + 1);
       }
+      this.rememberCalibration(this.regionCalibration,calibrationKey,exportIters);
       o.onProgress?.(Math.min(1, 1 - remaining / target));
       if (o.signal?.aborted) throw new DOMException('Export cancelled', 'AbortError');
     }
@@ -1605,7 +1618,7 @@ export class FlameRenderer {
     const currentShader = this.shaderProfiler.shader;
     if (this.calibratedShader !== currentShader) {
       this.calibratedShader = currentShader;
-      this.calibrationIters = 1;
+      this.calibrationIters = Math.max(1,Math.min(this.itersPerPass,this.previewCalibration.get(currentShader) ?? 1));
       this.calibrationFast = 0;
       debugEvent('preview calibration start', {shader:currentShader});
     }
@@ -1661,6 +1674,7 @@ export class FlameRenderer {
             if (next !== iters) this.calibrationFast = 0;
             if (next !== iters) debugEvent('preview calibration adjust',{shader,ms,from:iters,to:next});
             this.calibrationIters = next;
+            this.rememberCalibration(this.previewCalibration,shader,next);
           }
           if (first || ms > 200) debugEvent('preview compute fence',{id,shader,first,ms,passes,iterations:iters});
         }, error => {
