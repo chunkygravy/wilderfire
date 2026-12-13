@@ -73,7 +73,7 @@ export class FlameRenderer {
     const inspect = (v: unknown) => { if(typeof GPUBuffer !== 'undefined' && v instanceof GPUBuffer) buffers.add(v); };
     Object.values(this).forEach(inspect);
     for(const group of [this.solidLive,this.solidOff]) if(group) Object.values(group).forEach(inspect);
-    return {previewEvidence:this.previewEvidence(),shaderProfile:this.shaderProfiler.snapshot(),width:this.width,height:this.height,oversample:this.oversample,targetSPP:this.targetQuality,exporting:this.exporting,regionDepth:this.regionDepth,lost:this.lostMessage,rawProbeMs:this.debugLastProbe,lastCompletionMonotonicMs:this.debugLastCompletion,gpuMs:this.gpuMs,probeInFlight:this.gpuProbeInFlight,referencedBuffers:buffers.size,referencedBufferBytes:[...buffers].reduce((n,b)=>n+b.size,0)};
+    return {requestedPreviewWalkers:this.previewWalkers,activePreviewWalkers:this.activePreviewWalkers,previewLatencyEMA:this.latencyEMA,previewEvidence:this.previewEvidence(),shaderProfile:this.shaderProfiler.snapshot(),width:this.width,height:this.height,oversample:this.oversample,targetSPP:this.targetQuality,exporting:this.exporting,regionDepth:this.regionDepth,lost:this.lostMessage,rawProbeMs:this.debugLastProbe,lastCompletionMonotonicMs:this.debugLastCompletion,gpuMs:this.gpuMs,probeInFlight:this.gpuProbeInFlight,referencedBuffers:buffers.size,referencedBufferBytes:[...buffers].reduce((n,b)=>n+b.size,0)};
   }
   private lostMessage: string | null = null;
   private checkDevice(stage: string) { if (this.lostMessage) throw new Error(`GPU device lost during ${stage}: ${this.lostMessage}. Reload WilderFire.`); }
@@ -176,6 +176,19 @@ export class FlameRenderer {
   flame: Flame | null = null;
 
   nPoints = 1 << 16;
+  previewWalkers = 65536;
+  private activePreviewWalkers = 65536;
+  private previewGeneration = 0;
+  private latencyEMA = 0;
+  private perfWindow = {start:0, dispatches:0, nominal:0, samples:0, sumMs:0, maxMs:0};
+  private desiredPreviewWalkers() { return this.flame && !this.solid && visibleLayers(this.flame).length === 1 ? this.previewWalkers : this.nPoints; }
+  setPreviewWalkers(n: number) { if ([4096,8192,16384,32768,65536].includes(n)) this.previewWalkers = n; }
+  private reportPreviewCompletion(ms:number, nominal:number, samples:number, shader:string, walkers:number) {
+    const p=this.perfWindow; const now=performance.now(); if (!p.start) p.start=now-ms;
+    p.dispatches++; p.nominal+=nominal; p.samples+=samples; p.sumMs+=ms; p.maxMs=Math.max(p.maxMs,ms);
+    const elapsed=now-p.start;
+    if(elapsed>=5000) { debugEvent('preview throughput',{shader,walkers,elapsedMs:elapsed,dispatches:p.dispatches,nominalIterations:p.nominal,postFuseIterations:p.samples,nominalPerSec:p.nominal*1000/elapsed,postFusePerSec:p.samples*1000/elapsed,meanFenceMs:p.sumMs/p.dispatches,maxFenceMs:p.maxMs,spp:this.samples/Math.max(1,this.width*this.height*this.oversample**2),presentMs:this.presentMs}); this.perfWindow={start:now,dispatches:0,nominal:0,samples:0,sumMs:0,maxMs:0}; }
+  }
   itersPerPass = 64;
   /** Adaptive preview budget: on a heavy kernel (many layers × variations) a full pass can take longer than a
    *  frame and the UI stalls behind the GPU queue. When on, the iterations per preview pass are scaled down
@@ -779,7 +792,10 @@ export class FlameRenderer {
     // a histogram with ~0 samples — the flame blinked away to a sparse haze for the whole drag. While
     // paused no frames follow the reset, so there it still has to present.
     this.needsPresent = this.paused;
-    this.reseedPoints(100); // live: a shorter fuse keeps drags snappy (exports use the full 200)
+    this.activePreviewWalkers = this.desiredPreviewWalkers();
+    this.previewGeneration++;
+    this.perfWindow={start:0,dispatches:0,nominal:0,samples:0,sumMs:0,maxMs:0};
+    this.reseedPoints(100, this.activePreviewWalkers); // live: a shorter fuse keeps drags snappy (exports use the full 200)
     const enc = this.device.createCommandEncoder();
     enc.clearBuffer(this.histBuf);
     if (this.solidLive) { enc.clearBuffer(this.solidLive.key); this.solidLive.aoValid = false; this.solidLive.shValid = false; this.clearShadowBufs(enc, this.solidLive); } // key 0 = empty cell; payload/normals are ignored until a key is set
@@ -1593,6 +1609,11 @@ export class FlameRenderer {
     const f = this.flame;
     if (!f || !this.computePipeline || !this.computeBG || !this.renderBG) return;
 
+    if (!this.frameFence && this.activePreviewWalkers !== this.desiredPreviewWalkers()) {
+      this.resetAccumulation();
+      debugEvent('preview walker change',{requested:this.previewWalkers,active:this.activePreviewWalkers});
+    }
+    const walkers = this.activePreviewWalkers;
     const w = this.width, h = this.height;
     const os2 = this.oversample * this.oversample;
     const spp = this.samples / Math.max(w * h * os2, 1);
@@ -1622,11 +1643,13 @@ export class FlameRenderer {
     // Bound live queue depth, including the presentation following compute.
     if (this.frameFence) { this.onFrame?.(stats(0)); return; }
     const currentShader = this.shaderProfiler.shader;
-    if (this.calibratedShader !== currentShader) {
-      this.calibratedShader = currentShader;
-      this.calibrationIters = Math.max(1,Math.min(this.itersPerPass,this.previewCalibration.get(currentShader) ?? 1));
+    const calibrationKey = currentShader + ':' + walkers;
+    if (this.calibratedShader !== calibrationKey) {
+      this.calibratedShader = calibrationKey;
+      this.latencyEMA = 0;
+      this.calibrationIters = Math.max(1,Math.min(this.itersPerPass,this.previewCalibration.get(calibrationKey) ?? 1));
       this.calibrationFast = 0;
-      debugEvent('preview calibration start', {shader:currentShader});
+      debugEvent('preview calibration start', {shader:currentShader,walkers});
     }
     const iters = Math.max(1, Math.min(this.itersPerPass, this.calibrationIters));
     this.budgetScale = iters / Math.max(1, this.itersPerPass);
@@ -1638,12 +1661,14 @@ export class FlameRenderer {
     // Burst: right after a reset run extra passes (bounded) so the new image
     // reaches minDisplaySpp within a frame or two instead of freezing the view
     // during a fast drag.
-    const perPass = this.nPoints * iters;
+    const perPass = walkers * iters;
     // One pass per submission until measured latency permits larger iteration counts.
     const passes = 1;
     let probing = false;
-    this.shadowMode = this.samples >= this.nPoints * FlameRenderer.SHADOW_BOUNDS_ITERS ? 2 : 1; // bounds from the points plotted so far
-    if (accumulate) this.samples += this.countIters(perPass * passes);
+    this.shadowMode = this.samples >= walkers * FlameRenderer.SHADOW_BOUNDS_ITERS ? 2 : 1; // bounds from the points plotted so far
+    const generation = this.previewGeneration;
+    const credited = accumulate ? this.countIters(perPass * passes) : 0;
+    this.samples += credited;
     this.writeUniforms(this.samples / Math.max(w * h, 1), undefined, false, iters); // tonemap spp is per output pixel
 
     if (accumulate) {
@@ -1654,7 +1679,7 @@ export class FlameRenderer {
       pass.setPipeline(this.computePipeline);
       pass.setBindGroup(0, this.computeBG);
       for (let i = 0; i < passes; i++) {
-        pass.dispatchWorkgroups(Math.ceil(this.nPoints / 256));
+        pass.dispatchWorkgroups(Math.ceil(walkers / 256));
       }
       pass.end();
       this.device.queue.submit([cenc.finish()]);
@@ -1662,7 +1687,7 @@ export class FlameRenderer {
       const shader = this.shaderProfiler.shader;
       const first = shader !== this.previewLastShader;
       this.previewLastShader = shader;
-      this.previewRecent.push({id,shader,submitted:performance.now(),passes,iterations:iters,walkers:this.nPoints,workgroups:Math.ceil(this.nPoints/256),first});
+      this.previewRecent.push({id,shader,submitted:performance.now(),passes,iterations:iters,walkers:walkers,workgroups:Math.ceil(walkers/256),first});
       if (this.previewRecent.length > 32) this.previewRecent.shift();
       if (!this.previewFence) {
         this.previewFence = true;
@@ -1671,16 +1696,18 @@ export class FlameRenderer {
           this.previewCompleted = id;
           this.previewFence = false;
           const ms = performance.now()-start;
-          if (this.calibratedShader === shader) {
+          if (generation === this.previewGeneration) this.reportPreviewCompletion(ms,perPass*passes,credited,shader,walkers);
+          if (generation === this.previewGeneration && this.calibratedShader === calibrationKey) {
             const target = Math.max(8, this.frameBudgetMs);
-            this.calibrationFast = ms < target * 0.7 ? this.calibrationFast + 1 : 0;
-            const next = ms > target * 1.3
+            this.latencyEMA = this.latencyEMA ? this.latencyEMA*0.8+ms*0.2 : ms;
+            this.calibrationFast = this.latencyEMA < target * 0.8 ? this.calibrationFast + 1 : 0;
+            const next = ms > target * 2.5 || this.latencyEMA > target * 1.3
               ? Math.max(1, Math.floor(iters * Math.max(0.25, target / ms)))
-              : this.calibrationFast >= 4 ? Math.min(this.itersPerPass, iters + Math.max(1, Math.floor(iters / 4))) : iters;
+              : this.calibrationFast >= 8 ? Math.min(this.itersPerPass, iters + Math.max(1, Math.floor(iters / 4))) : iters;
             if (next !== iters) this.calibrationFast = 0;
             if (next !== iters) debugEvent('preview calibration adjust',{shader,ms,from:iters,to:next});
             this.calibrationIters = next;
-            this.rememberCalibration(this.previewCalibration,shader,next);
+            this.rememberCalibration(this.previewCalibration,calibrationKey,next);
           }
           if (first || ms > 200) debugEvent('preview compute fence',{id,shader,first,ms,passes,iterations:iters});
         }, error => {
