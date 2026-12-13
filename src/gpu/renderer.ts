@@ -1464,7 +1464,7 @@ export class FlameRenderer {
       if (!this.regionDepth && !this._exporting && this.pendingFlame) { const f = this.pendingFlame; this.pendingFlame = null; this.setFlame(f); }
     }
   }
-  /** Experimental two-bank full-image accumulation. Only enabled explicitly for bounded tests. */
+  /** Experimental multi-bank full-image accumulation with bounded eligibility. */
   async prepareSharedExport(w:number,h:number,spp:number,signal?:AbortSignal,onProgress?:(f:number)=>void):Promise<{banks:GPUBuffer[];split:number;spp:number}|null> {
     await this.awaitPipeline();
     if (!this.compiled || !this.flame || this.solid || !this.exporting) return null;
@@ -1509,7 +1509,7 @@ export class FlameRenderer {
         const cp=enc.beginComputePass();cp.setPipeline(pipeline);cp.setBindGroup(0,bg);cp.dispatchWorkgroups(Math.ceil(walkers/256));cp.end();
         const t=performance.now();d.queue.submit([enc.finish()]);await d.queue.onSubmittedWorkDone();this.checkDevice('shared compute');
         const ms=performance.now()-t;submissions++;
-        if(ms>100){iters=Math.max(1,Math.floor(iters/2));fast=0;}
+        if(ms>60){iters=Math.max(1,Math.floor(iters/2));fast=0;}
         else if(ms<40){if(++fast>=8){iters=Math.min(this.itersPerPass,iters+Math.max(1,Math.floor(iters/4)));fast=0;}}else fast=0;
         onProgress?.(Math.min(1,1-remaining/target));
       }
@@ -1663,7 +1663,7 @@ export class FlameRenderer {
       if (o.signal?.aborted) throw new DOMException('Export cancelled', 'AbortError');
     }
 
-    debugEvent('region throughput summary',{walkers,submissions,queueMs,peakMs,nominalIterations:target-remaining,tiledExport,queueTarget,elapsedMs:performance.now()-regionStarted,nominalPerSec:(target-remaining)*1000/Math.max(1,performance.now()-regionStarted)});
+    debugEvent('region throughput summary',{walkers,submissions,queueMs,peakMs,nominalIterations:o.shared?0:target-remaining,sharedCopy:!!o.shared,tiledExport,queueTarget,elapsedMs:performance.now()-regionStarted,nominalPerSec:o.shared?0:(target-remaining)*1000/Math.max(1,performance.now()-regionStarted)});
     if (!solid && !o.mutationWalkers) {
       const bytes = Math.min(need, 65536);
       const probe = d.createBuffer({size:bytes,usage:GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
