@@ -15,7 +15,7 @@ export function debugEvent(name: string, data: unknown = {}) {
   }
   events.push(line(name,data)); if(events.length>1000) events.shift();
 }
-export function report() { return ['WilderFire v0.2.5.9','Browser: '+navigator.userAgent,'Storage error: '+(storageError||'none'),'EVENTS',...events,'SNAPSHOTS',...samples].join('\n'); }
+export function report() { return ['WilderFire v0.2.6.0','Browser: '+navigator.userAgent,'Storage error: '+(storageError||'none'),'EVENTS',...events,'SNAPSHOTS',...samples].join('\n'); }
 export function checkpoint() { try { samples.push(line('snapshot',snapshot())); if(samples.length>720) samples.shift(); write('current',report()); } catch(e) { debugEvent('snapshot error',String(e)); } }
 export function debugCrash(data: unknown) { debugEvent('GPU DEVICE LOST',data); checkpoint(); write('crash',report()); }
 export function startDiagnostics(get: () => unknown) { if(active)return; active=true; snapshot=get; const old=read('current'); if(old)write('previous',old); debugEvent('session start'); checkpoint(); window.setInterval(checkpoint,5000); window.addEventListener('pagehide',checkpoint); document.addEventListener('visibilitychange',()=>{debugEvent('visibility',document.visibilityState);if(document.hidden)checkpoint();}); }
