@@ -1,3 +1,9 @@
+## v0.2.6.4
+
+- Experimental opt-in two-bank shared GPU histogram for eligible non-solid tiled exports (`?sharedExport=1`).
+- Compute once, copy padded tile regions into existing tonemap pipeline. Limit shared histogram to 40 MiB total and 24 MiB per bank. Existing tiling remains default.
+- Hash aggregation research remains separate from runtime path.
+
 ## v0.2.6.3
 
 - Tune tiled export dispatch calibration and retain useful calibration across tiles.
