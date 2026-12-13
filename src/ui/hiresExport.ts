@@ -1,3 +1,4 @@
+import { debugEvent } from '../gpu/diagnostics';
 // Hi-res export: renders a flame offscreen, tiled (with padding so the density-estimation
 // filter does not seam), into a PNG blob. Shared by the Render tab's "Hi-res PNG" button and
 // the batch export queue.
@@ -144,6 +145,7 @@ export async function renderHiRes(renderer: FlameRenderer, flame: Flame, o: HiRe
   const { tileW, tileH, tilesX, tilesY } = plan;
   o.onPlan?.({ tileW, tileH, count: tilesX*tilesY, ...budget, gpuMaxCells: limits.maxCells });
   const single = tilesX === 1 && tilesY === 1;
+  debugEvent('export tile plan',{fullW,fullH,tileW,tileH,tilesX,tilesY,count:tilesX*tilesY,pad:single?0:PAD,maxCells:budget.maxCells,nominalSamples:fullW*fullH*o.spp*tilesX*tilesY});
   let n = 0;
   for (let ty = 0; ty < tilesY; ty++) {
     for (let tx = 0; tx < tilesX; tx++) {
@@ -155,6 +157,8 @@ export async function renderHiRes(renderer: FlameRenderer, flame: Flame, o: HiRe
       const pad = single ? 0 : PAD;
       const pw = tw + 2 * pad, ph = th + 2 * pad;
       const tiles = tilesX * tilesY, tileIdx = n;
+      const tileStarted = performance.now();
+      debugEvent('export tile start',{index:n+1,total:tiles,x0,y0,tw,th,pw,ph});
       const px = single && o.motionBlur && flame.motionBlur
         ? await (await import('./motionBlur')).renderMotionBlurred(renderer, flame, o.motionBlur, fullW, fullH, o.spp, o.transparent)
         : await renderer.renderRegion({
@@ -171,6 +175,7 @@ export async function renderHiRes(renderer: FlameRenderer, flame: Flame, o: HiRe
       }
       ctx.putImageData(img, x0, y0);
       n++;
+      debugEvent('export tile complete',{index:n,total:tiles,elapsedMs:performance.now()-tileStarted});
       o.onTile?.(n, tilesX * tilesY);
     }
   }

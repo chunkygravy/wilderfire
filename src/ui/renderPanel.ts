@@ -664,12 +664,15 @@ export function buildRenderPanel(app: App, root: HTMLElement, filesRoot: HTMLEle
     r.exporting = true;
     // the file exists (empty) from the moment the dialog closed: say so while the tiles render and the PNG is written
     const busy = progressToast(`Rendering ${fullW}×${fullH} ${info.label} for ${target.name}… (file stays empty until written)`, () => controller.abort());
+    let etaRate = 0, etaTime = performance.now(), etaFraction = 0, tileCount = 1, tileDone = 0;
     try {
       const tl = app.flame.motionBlur ? app.timeline() : null;
       const blob = await renderHiRes(r, app.flame, {
         w: fullW, h: fullH, spp, transparent, format, compression, signal: controller.signal, curves: app.getCurves(),
         ...(tl ? { motionBlur: { evalAt: tl.evalAt, t: tl.t0, fps: 25 } } : {}),
+        onPlan: (plan) => { tileCount = plan.count; },
         onTile: (n, total) => {
+          tileDone = n;
           busy.set(total > 1 ? `Hi-res: tile ${n}/${total} (${fullW}×${fullH})…` : `Hi-res: rendered ${fullW}×${fullH}, encoding…`);
         },
         onProgress: (f) => {
@@ -678,9 +681,14 @@ export function buildRenderPanel(app: App, root: HTMLElement, filesRoot: HTMLEle
           lastUpdate = now;
           const pct = Math.round(f * 100);
           const elapsed = (performance.now() - started) / 1000;
-          const eta = f > 0.005 ? Math.ceil(elapsed * (1-f) / f) : 0;
+          if (now - etaTime >= 5000 && f > etaFraction) {
+            const rate = (f-etaFraction)/((now-etaTime)/1000);
+            etaRate = etaRate ? 0.8*etaRate+0.2*rate : rate;
+            etaTime=now; etaFraction=f;
+          }
+          const eta = etaRate > 0 && f > 0.005 ? Math.ceil((1-f)/etaRate) : 0;
           const timing = ` — ${Math.floor(elapsed/60)}m ${Math.floor(elapsed%60)}s elapsed${eta ? `, ~${Math.floor(eta/60)}m ${eta%60}s left` : ''}`;
-          busy.set(`Hi-res: rendering ${fullW}×${fullH}… ${pct} %${timing}`, f);
+          busy.set(`Hi-res: ${fullW}×${fullH} · tile ${Math.min(tileDone+1,tileCount)}/${tileCount} · ${pct}%${timing}`, f);
         },
       });
       busy.set('Saving ' + info.label + '…', 1);
