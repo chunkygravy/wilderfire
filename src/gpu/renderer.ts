@@ -1468,16 +1468,23 @@ export class FlameRenderer {
   async prepareSharedExport(w:number,h:number,spp:number,signal?:AbortSignal,onProgress?:(f:number)=>void):Promise<{banks:GPUBuffer[];split:number;spp:number}|null> {
     await this.awaitPipeline();
     if (!this.compiled || !this.flame || this.solid || !this.exporting) return null;
-    const d=this.device, split=Math.ceil(h/2), sizes=[w*split*16,w*(h-split)*16];
+    const d=this.device;
     const limit=Math.min(this.exportBudgetBytes,this.maxHistBytes,24<<20);
-    if (sizes.some(n=>n<=0||n>limit) || w*h*16>40*1048576) return null;
+    const rows=Math.floor(limit/(w*16));
+    if(rows<1 || w*h*16>64*1048576) return null;
+    const count=Math.ceil(h/rows), split=Math.ceil(h/count);
+    const sizes=Array.from({length:count},(_,i)=>w*Math.min(split,h-i*split)*16);
+    if(sizes.some(n=>n<=0||n>limit))return null;
     const entries=this.computeEntries(this.histBuf,null);
     const storage=entries.filter(e=>e.binding!==0&&e.binding!==15).length;
-    if(storage+1>d.limits.maxStorageBuffersPerShaderStage) return null;
+    if(storage+count-1>d.limits.maxStorageBuffersPerShaderStage) return null;
     const decl='@group(0) @binding(4) var<storage, read_write> hist: array<atomic<u32>>;';
     let code=this.compiled.wgsl;
     if(!code.includes(decl))return null;
-    code=code.replace(decl,decl+'\n@group(0) @binding(16) var<storage, read_write> hist2: array<atomic<u32>>;\nfn sharedAdd(i:u32,v:u32){if(i<'+(w*split*4)+'u){atomicAdd(&hist[i],v);}else{atomicAdd(&hist2[i-'+(w*split*4)+'u],v);}}');
+    const names=sizes.map((_,i)=>i===0?'hist':'histBank'+i);
+    const declarations=names.slice(1).map((name,i)=>'@group(0) @binding('+(16+i)+') var<storage, read_write> '+name+': array<atomic<u32>>;').join('\n');
+    const routes=names.map((name,i)=> (i===0?'if':'else if')+'(i<'+(w*Math.min(h,(i+1)*split)*4)+'u){atomicAdd(&'+name+'[i-'+(w*i*split*4)+'u],v);}').join('');
+    code=code.replace(decl,decl+'\n'+declarations+'\nfn sharedAdd(i:u32,v:u32){'+routes+'}');
     code=code.replace(/atomicAdd\(&hist\[(hi \+ [0-3]u)\],/g,'sharedAdd($1,');
     if(!code.includes('sharedAdd(hi + 3u,'))return null;
     await d.queue.onSubmittedWorkDone(); await this.ready();
@@ -1485,7 +1492,7 @@ export class FlameRenderer {
     try {
       const pipeline=await d.createComputePipelineAsync({layout:'auto',compute:{module:d.createShaderModule({code}),entryPoint:'main'}});
       for(const size of sizes)banks.push(d.createBuffer({size,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC|GPUBufferUsage.COPY_DST}));
-      const bg=d.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[...this.computeEntries(banks[0],null),{binding:16,resource:{buffer:banks[1]}}]});
+      const bg=d.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[...this.computeEntries(banks[0],null),...banks.slice(1).map((buffer,i)=>({binding:16+i,resource:{buffer}}))]});
       const walkers=visibleLayers(this.flame).length===1?Math.min(this.nPoints,16384):this.nPoints;
       this.reseedPoints(200,walkers);
       const target=spp*w*h+this.fuseDebt;
@@ -1502,8 +1509,8 @@ export class FlameRenderer {
         const cp=enc.beginComputePass();cp.setPipeline(pipeline);cp.setBindGroup(0,bg);cp.dispatchWorkgroups(Math.ceil(walkers/256));cp.end();
         const t=performance.now();d.queue.submit([enc.finish()]);await d.queue.onSubmittedWorkDone();this.checkDevice('shared compute');
         const ms=performance.now()-t;submissions++;
-        if(ms>60){iters=Math.max(1,Math.floor(iters/2));fast=0;}
-        else if(ms<35){if(++fast>=8){iters=Math.min(this.itersPerPass,iters+Math.max(1,Math.floor(iters/4)));fast=0;}}else fast=0;
+        if(ms>100){iters=Math.max(1,Math.floor(iters/2));fast=0;}
+        else if(ms<40){if(++fast>=8){iters=Math.min(this.itersPerPass,iters+Math.max(1,Math.floor(iters/4)));fast=0;}}else fast=0;
         onProgress?.(Math.min(1,1-remaining/target));
       }
       debugEvent('shared export compute complete',{elapsedMs:performance.now()-started,submissions,nominalIterations:target-remaining});
@@ -1603,7 +1610,7 @@ export class FlameRenderer {
       const enc=d.createCommandEncoder();enc.clearBuffer(this.offHist);
       const x=Math.max(0,o.tileX),end=Math.min(o.fullW,o.tileX+o.tileW);
       for(let y=Math.max(0,o.tileY);y<Math.min(o.fullH,o.tileY+o.tileH);y++){
-        const bank=y<o.shared.split?0:1, row=y-(bank?o.shared.split:0);
+        const bank=Math.floor(y/o.shared.split), row=y-bank*o.shared.split;
         if(end>x)enc.copyBufferToBuffer(o.shared.banks[bank],(row*o.fullW+x)*16,this.offHist,((y-o.tileY)*o.tileW+x-o.tileX)*16,(end-x)*16);
       }
       d.queue.submit([enc.finish()]);await d.queue.onSubmittedWorkDone();this.checkDevice('shared tile copy');
