@@ -1446,6 +1446,7 @@ export class FlameRenderer {
     spp: number; transparent?: boolean; signal?: AbortSignal; probe?: boolean; mutationWalkers?: number;
     /** called between the render's chunks with the fraction of the requested samples plotted so far (0..1) */
     onProgress?: (frac: number) => void;
+    shared?: {banks:GPUBuffer[];split:number;spp:number};
   }): Promise<Uint8ClampedArray<ArrayBuffer>> {
     if(this.flame) this.shaderProfiler.describe(this.flame);
     debugEvent('region start', {shader:this.shaderProfiler.shader,w:o.fullW,h:o.fullH,tileW:o.tileW,tileH:o.tileH,spp:o.spp});
@@ -1463,11 +1464,59 @@ export class FlameRenderer {
       if (!this.regionDepth && !this._exporting && this.pendingFlame) { const f = this.pendingFlame; this.pendingFlame = null; this.setFlame(f); }
     }
   }
+  /** Experimental two-bank full-image accumulation. Only enabled explicitly for bounded tests. */
+  async prepareSharedExport(w:number,h:number,spp:number,signal?:AbortSignal,onProgress?:(f:number)=>void):Promise<{banks:GPUBuffer[];split:number;spp:number}|null> {
+    await this.awaitPipeline();
+    if (!this.compiled || !this.flame || this.solid || !this.exporting) return null;
+    const d=this.device, split=Math.ceil(h/2), sizes=[w*split*16,w*(h-split)*16];
+    const limit=Math.min(this.exportBudgetBytes,this.maxHistBytes,24<<20);
+    if (sizes.some(n=>n<=0||n>limit) || w*h*16>40*1048576) return null;
+    const entries=this.computeEntries(this.histBuf,null);
+    const storage=entries.filter(e=>e.binding!==0&&e.binding!==15).length;
+    if(storage+1>d.limits.maxStorageBuffersPerShaderStage) return null;
+    const decl='@group(0) @binding(4) var<storage, read_write> hist: array<atomic<u32>>;';
+    let code=this.compiled.wgsl;
+    if(!code.includes(decl))return null;
+    code=code.replace(decl,decl+'\n@group(0) @binding(16) var<storage, read_write> hist2: array<atomic<u32>>;\nfn sharedAdd(i:u32,v:u32){if(i<'+(w*split*4)+'u){atomicAdd(&hist[i],v);}else{atomicAdd(&hist2[i-'+(w*split*4)+'u],v);}}');
+    code=code.replace(/atomicAdd\(&hist\[(hi \+ [0-3]u)\],/g,'sharedAdd($1,');
+    if(!code.includes('sharedAdd(hi + 3u,'))return null;
+    await d.queue.onSubmittedWorkDone(); await this.ready();
+    const banks:GPUBuffer[]=[];
+    try {
+      const pipeline=await d.createComputePipelineAsync({layout:'auto',compute:{module:d.createShaderModule({code}),entryPoint:'main'}});
+      for(const size of sizes)banks.push(d.createBuffer({size,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC|GPUBufferUsage.COPY_DST}));
+      const bg=d.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[...this.computeEntries(banks[0],null),{binding:16,resource:{buffer:banks[1]}}]});
+      const walkers=visibleLayers(this.flame).length===1?Math.min(this.nPoints,16384):this.nPoints;
+      this.reseedPoints(200,walkers);
+      const target=spp*w*h+this.fuseDebt;
+      let remaining=target,done=0,iters=1,fast=0,first=true,submissions=0;
+      const started=performance.now();
+      debugEvent('shared export start',{w,h,spp,sizes,walkers,target});
+      while(remaining>0){
+        if(signal?.aborted)throw new DOMException('Export cancelled','AbortError');
+        iters=Math.min(iters,Math.max(1,Math.ceil(remaining/walkers)));
+        const n=walkers*iters; remaining-=n;done+=this.countIters(n);
+        this.writeUniforms(done/(w*h),{tileX:0,tileY:0,fullW:w,fullH:h,tileW:w,tileH:h},false,iters);
+        const enc=d.createCommandEncoder();
+        if(first){for(const b of banks)enc.clearBuffer(b);first=false;}
+        const cp=enc.beginComputePass();cp.setPipeline(pipeline);cp.setBindGroup(0,bg);cp.dispatchWorkgroups(Math.ceil(walkers/256));cp.end();
+        const t=performance.now();d.queue.submit([enc.finish()]);await d.queue.onSubmittedWorkDone();this.checkDevice('shared compute');
+        const ms=performance.now()-t;submissions++;
+        if(ms>60){iters=Math.max(1,Math.floor(iters/2));fast=0;}
+        else if(ms<35){if(++fast>=8){iters=Math.min(this.itersPerPass,iters+Math.max(1,Math.floor(iters/4)));fast=0;}}else fast=0;
+        onProgress?.(Math.min(1,1-remaining/target));
+      }
+      debugEvent('shared export compute complete',{elapsedMs:performance.now()-started,submissions,nominalIterations:target-remaining});
+      return {banks,split,spp:done/(w*h)};
+    }catch(e){for(const b of banks)b.destroy();throw e;}
+  }
+
   private async renderRegionInner(o: {
     fullW: number; fullH: number;
     tileX: number; tileY: number; tileW: number; tileH: number;
     spp: number; transparent?: boolean; signal?: AbortSignal; probe?: boolean; mutationWalkers?: number;
     onProgress?: (frac: number) => void;
+    shared?: {banks:GPUBuffer[];split:number;spp:number};
   }): Promise<Uint8ClampedArray<ArrayBuffer>> {
     const d = this.device;
     await this.awaitPipeline();
@@ -1534,7 +1583,7 @@ export class FlameRenderer {
     const walkers = !solid && visibleLayers(this.flame).length === 1
       ? Math.min(this.nPoints, Math.max(256, Math.ceil((o.mutationWalkers ?? 16384) / 256) * 256)) : this.nPoints;
     const fuse = o.probe && !solid ? 50 : 200;
-    this.reseedPoints(fuse, walkers);
+    if(!o.shared) this.reseedPoints(fuse, walkers);
     debugEvent('region walker budget', {walkers,fuse,requestedSPP:o.spp,nominalTarget:o.spp*o.fullW*o.fullH+this.fuseDebt});
     const tile = { tileX: o.tileX, tileY: o.tileY, fullW: o.fullW, fullH: o.fullH, tileW: o.tileW, tileH: o.tileH };
     const calibrationKey = this.shaderProfiler.shader + ':' + walkers;
@@ -1550,6 +1599,16 @@ export class FlameRenderer {
     let stableFast = 0, queueEMA = 0;
     const tiledExport = !solid && !o.mutationWalkers && (o.tileW < o.fullW || o.tileH < o.fullH);
     const queueTarget = tiledExport ? 40 : 20;
+    if(o.shared){
+      const enc=d.createCommandEncoder();enc.clearBuffer(this.offHist);
+      const x=Math.max(0,o.tileX),end=Math.min(o.fullW,o.tileX+o.tileW);
+      for(let y=Math.max(0,o.tileY);y<Math.min(o.fullH,o.tileY+o.tileH);y++){
+        const bank=y<o.shared.split?0:1, row=y-(bank?o.shared.split:0);
+        if(end>x)enc.copyBufferToBuffer(o.shared.banks[bank],(row*o.fullW+x)*16,this.offHist,((y-o.tileY)*o.tileW+x-o.tileX)*16,(end-x)*16);
+      }
+      d.queue.submit([enc.finish()]);await d.queue.onSubmittedWorkDone();this.checkDevice('shared tile copy');
+      done=o.shared.spp*o.fullW*o.fullH;remaining=0;
+    }
     while (remaining > 0) {
       if (o.signal?.aborted) throw new DOMException('Export cancelled', 'AbortError');
       exportIters = Math.min(exportIters, Math.max(1, Math.ceil(remaining / walkers)));
