@@ -1,3 +1,8 @@
+## v0.2.6.1
+
+- Experimental 16,384 walkers for single-layer non-solid offscreen exports; retain mutation budgets and full solid/multilayer populations.
+- Aggregate offscreen throughput and pixel validation diagnostics; smoother iteration growth and guarded resume completion.
+
 ## v0.2.6.0
 
 - Auto preview uses a 500–1000 ms passive presentation interval based on estimated presentation cost; recent resets retain responsive cadence.
