@@ -1,3 +1,10 @@
+## v0.2.5.8
+
+- Add persistent live preview walker selection, with full population fallback for solid and multilayer flames.
+- Record five-second completed-work throughput, mean/peak queue fence latency and presentation estimate; distinguish nominal and post-fuse iterations.
+- Smooth adaptive calibration and separate history by shader and population. Ignore completion statistics from superseded accumulations.
+- Reset Engine timeout to unlimited.
+
 ## v0.2.5.7
 
 - Reduce active walkers for single-layer non-solid mutation probes (4096), Fast/Balanced thumbnails (8192), Detailed thumbnails (16384).
