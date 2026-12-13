@@ -432,7 +432,18 @@ export function buildRenderPanel(app: App, root: HTMLElement, filesRoot: HTMLEle
   walkerSel.title='Live preview only; solid and multilayer flames retain 65,536 walkers. Changing population restarts accumulation.';
   walkerRow.append(el('label','','Preview walkers'),walkerSel);
   resetBtn.addEventListener('click',()=>{walkerSel.value='65536';walkerSel.onchange!(new Event('change'));});
-  perf.append(modeRow, speedRow, walkerRow, holdS.root, deS.root, deCurveS.root, deLiveRow, osRow, qRow, tRow, adaptRow, pRow);
+  const fpsRow = el('div','row');
+  const fpsSel = el('select') as HTMLSelectElement;
+  for (const n of [0,1,2,5,10,15,30,-1]) {
+    const option=el('option','',n===0?'Auto':n===-1?'Unlimited':n+' FPS') as HTMLOptionElement;
+    option.value=String(n); fpsSel.append(option);
+  }
+  fpsSel.value='0';
+  fpsSel.title='Experimental display refresh limit only; compute continues independently of the cap.';
+  fpsSel.onchange=()=>app.renderer.setPreviewFPS(Number(fpsSel.value));
+  resetBtn.addEventListener('click',()=>{fpsSel.value='0';app.renderer.setPreviewFPS(0);});
+  fpsRow.append(el('label','','Preview FPS (test)'),fpsSel);
+  perf.append(modeRow, speedRow, walkerRow, fpsRow, holdS.root, deS.root, deCurveS.root, deLiveRow, osRow, qRow, tRow, adaptRow, pRow);
 
   const LS_MODE = 'wilderfire.render.mode';
   const MODES: Record<string, { speed: string; hold: number; deLive: string; os: string; q: string }> = {
