@@ -1,3 +1,9 @@
+## v0.2.5.5
+
+- Await asynchronous flame pipeline compilation and distinguish precompile and initialization queue drains.
+- Prevent live and region compute from using an unready pipeline; discard superseded compilation results.
+- Disable the default 30-second live preview cutoff; retain target SPP convergence.
+
 ## v0.2.5.4
 
 - Specialize weighting field noise functions by selected algorithm and retain only reachable helpers. Include field type in flame signature.
