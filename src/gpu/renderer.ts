@@ -177,7 +177,14 @@ export class FlameRenderer {
 
   nPoints = 1 << 16;
   previewWalkers = 65536;
-  previewFPS = 0; // 0 = existing adaptive cadence; -1 = unrestricted
+  previewFPS = 0; // 0 = automatic presentation budget; -1 = unrestricted
+  private lastAccumulationReset = 0;
+  private exportResumeFence = false;
+  private exportResumeEpoch = 0;
+  private automaticPresentationInterval(): number {
+    if (performance.now() - this.lastAccumulationReset < 350) return Math.max(33, 2*this.presentMs-1);
+    return Math.max(500, Math.min(1000, this.presentMs / 0.12));
+  }
   private presentedFrames = 0;
   private finalPreviewPending = false;
   private completedPresentations = 0;
@@ -240,7 +247,20 @@ export class FlameRenderer {
   private _exporting = false;
   get exporting(): boolean { return this._exporting; }
   set exporting(v: boolean) {
+    const wasExporting = this._exporting;
     this._exporting = v;
+    const epoch = ++this.exportResumeEpoch;
+    if (v) this.exportResumeFence = false;
+    if (!v && wasExporting && !this.lostMessage) {
+      this.exportResumeFence = true;
+      debugEvent('export resume drain start');
+      this.device.queue.onSubmittedWorkDone().then(() => {
+        if (epoch !== this.exportResumeEpoch) return;
+        this.exportResumeFence = false;
+        this.lastT = 0;
+        debugEvent('export resume drain complete');
+      }, error => { debugEvent('export resume drain rejected',{error:String(error)}); });
+    }
     if (!v && this.pendingFlame && !this.regionDepth) { const f = this.pendingFlame; this.pendingFlame = null; this.setFlame(f); }
   }
   /** Offscreen renders in flight (renderRegion). A setFlame that arrives meanwhile is deferred: the region's command
@@ -801,6 +821,7 @@ export class FlameRenderer {
     this.needsPresent = this.paused;
     this.activePreviewWalkers = this.desiredPreviewWalkers();
     this.previewGeneration++;
+    this.lastAccumulationReset = performance.now();
     this.finalPreviewPending = true;
     this.presentationWindowStart=0;
     this.presentationWindowCount=0;
@@ -1425,7 +1446,10 @@ export class FlameRenderer {
     debugEvent('region start', {shader:this.shaderProfiler.shader,w:o.fullW,h:o.fullH,tileW:o.tileW,tileH:o.tileH,spp:o.spp});
     this.regionDepth++;
     try {
-      const result = await this.renderRegionInner(o); debugEvent('region complete'); return result;
+      const result = await this.renderRegionInner(o);
+      await this.device.queue.onSubmittedWorkDone();
+      this.checkDevice('region final drain');
+      debugEvent('region complete'); return result;
     } catch(e) { debugEvent('region error',{error:String(e),profile:this.shaderProfiler.context()}); this.shaderProfiler.active=null; throw e;
     } finally {
       this.regionDepth--;
@@ -1615,7 +1639,7 @@ export class FlameRenderer {
 
   private frame = (t: number) => {
     this.raf = requestAnimationFrame(this.frame);
-    if (this.exporting || this.regionDepth || this.lostMessage) return;
+    if (this.exporting || this.regionDepth || this.exportResumeFence || this.lostMessage) return;
     const f = this.flame;
     if (!f || !this.computePipeline || !this.computeBG || !this.renderBG) return;
 
@@ -1712,7 +1736,7 @@ export class FlameRenderer {
             this.latencyEMA = this.latencyEMA ? this.latencyEMA*0.8+ms*0.2 : ms;
             this.calibrationFast = this.latencyEMA < target * 0.8 ? this.calibrationFast + 1 : 0;
             const next = ms > target * 2.5 || this.latencyEMA > target * 1.3
-              ? Math.max(1, Math.floor(iters * Math.max(0.25, target / ms)))
+              ? Math.max(1, Math.min(iters - 1, Math.floor(iters * Math.max(0.25, Math.min(1, target / Math.max(ms, this.latencyEMA))))))
               : this.calibrationFast >= 8 ? Math.min(this.itersPerPass, iters + Math.max(1, Math.floor(iters / 4))) : iters;
             if (next !== iters) this.calibrationFast = 0;
             if (next !== iters) debugEvent('preview calibration adjust',{shader,ms,from:iters,to:next});
@@ -1748,7 +1772,7 @@ export class FlameRenderer {
     // the new one has reached minDisplaySpp — a WebGPU canvas keeps its last
     // frame as long as we don't fetch a new current texture.
     const sppAfter = this.samples / Math.max(w * h, 1);
-    const interval = this.previewFPS === 0 ? Math.max(0,2*this.presentMs-1) : this.previewFPS < 0 ? 0 : 1000/this.previewFPS;
+    const interval = this.previewFPS === 0 ? this.automaticPresentationInterval() : this.previewFPS < 0 ? 0 : 1000/this.previewFPS;
     const due = performance.now() - this.lastPresentT >= interval;
     // ...and a flame too heavy to reach minDisplaySpp between two resets would freeze the view for the
     // whole drag, so show what there is once the frozen image gets this old.
@@ -1787,7 +1811,7 @@ export class FlameRenderer {
           if (!this.presentationWindowStart) this.presentationWindowStart=started;
           this.presentationWindowCount++;
           const elapsed=now-this.presentationWindowStart;
-          if(elapsed>=5000) { debugEvent('preview presentation rate',{fpsLimit:this.previewFPS,completed:this.presentationWindowCount,elapsedMs:elapsed,completedFPS:this.presentationWindowCount*1000/elapsed,frameDrainMs:ms,presentEstimateMs:this.presentMs}); this.presentationWindowStart=now; this.presentationWindowCount=0; }
+          if(elapsed>=5000) { debugEvent('preview presentation rate',{fpsLimit:this.previewFPS,intervalMs:interval,completed:this.presentationWindowCount,elapsedMs:elapsed,completedFPS:this.presentationWindowCount*1000/elapsed,frameDrainMs:ms,presentEstimateMs:this.presentMs}); this.presentationWindowStart=now; this.presentationWindowCount=0; }
         }
         if (ms > 200) debugEvent('preview frame drain',{shader:currentShader,ms,present});
       }, error => { this.frameFence = false; debugEvent('preview frame drain rejected',{error:String(error)}); });

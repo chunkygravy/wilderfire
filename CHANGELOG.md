@@ -1,3 +1,10 @@
+## v0.2.6.0
+
+- Auto preview uses a 500–1000 ms passive presentation interval based on estimated presentation cost; recent resets retain responsive cadence.
+- Correct latency-driven iteration reductions so they cannot increase workload.
+- Drain region work before completion and gate live preview on an export-resume queue fence.
+- Retain experimental FPS override and existing output resolution/quality controls.
+
 ## v0.2.5.9
 
 - Experimental live presentation FPS selector (Auto, 1/2/5/10/15/30, Unlimited), default Auto each session.
