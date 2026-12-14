@@ -172,6 +172,7 @@ export async function renderHiRes(renderer: FlameRenderer, flame: Flame, o: HiRe
         : await renderer.renderRegion({
           fullW, fullH, tileX: x0 - pad, tileY: y0 - pad,
           tileW: pw, tileH: ph, spp: o.spp, transparent: o.transparent, signal: o.signal, shared:shared??undefined,
+          statsRect:{x:pad,y:pad,w:tw,h:th},
           onProgress: o.onProgress && ((f) => o.onProgress!(shared ? 0.95+0.05*(tileIdx+f)/tiles : (tileIdx + f) / tiles)),
         });
       const img = single ? new ImageData(px, tw, th) : new ImageData(tw, th);
