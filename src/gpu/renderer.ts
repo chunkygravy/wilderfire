@@ -1120,6 +1120,17 @@ export class FlameRenderer {
     rpA.setBindGroup(0, bgA);
     rpA.draw(3);
     rpA.end();
+    const bgB = this.tonemapBindGroup(pipeB, exportFmt);
+    const rpB = enc.beginRenderPass({
+      colorAttachments: [{ view: target, loadOp: 'clear', clearValue: clear, storeOp: 'store' }],
+    });
+    rpB.setPipeline(pipeB);
+    rpB.setBindGroup(0, bgB);
+    rpB.draw(3);
+    rpB.end();
+  }
+
+  private tonemapBindGroup(pipeB: GPURenderPipeline, exportFmt: boolean): GPUBindGroup {
     let bgB = exportFmt ? this.bgBExport : this.bgB;
     if (!bgB) {
       bgB = this.device.createBindGroup({
@@ -1137,13 +1148,42 @@ export class FlameRenderer {
       });
       if (exportFmt) this.bgBExport = bgB; else this.bgB = bgB;
     }
-    const rpB = enc.beginRenderPass({
-      colorAttachments: [{ view: target, loadOp: 'clear', clearValue: clear, storeOp: 'store' }],
-    });
-    rpB.setPipeline(pipeB);
-    rpB.setBindGroup(0, bgB);
-    rpB.draw(3);
-    rpB.end();
+    return bgB;
+  }
+
+  /** Keep full-size attachments and absolute fragment coordinates; only bound the draw area. */
+  private async exportTonemapStrips(bgA: GPUBindGroup, pipeB: GPURenderPipeline, target: GPUTextureView, w: number, h: number, signal?: AbortSignal) {
+    this.ensureMid(w,h);
+    const mid = this.midTex!.createView();
+    const bgB = this.tonemapBindGroup(pipeB,true);
+    const d = this.device;
+    for (const [stage,pipe,bg,view] of [
+      ['A',this.pipeA,bgA,mid],
+      ['B',pipeB,bgB,target],
+    ] as const) {
+      let y=0, rows=Math.min(128,Math.max(1,Math.floor(131072/w))), count=0, peakMs=0;
+      const start=performance.now();
+      while(y<h) {
+        if(signal?.aborted) throw new DOMException('Export cancelled','AbortError');
+        this.checkDevice('tonemap '+stage);
+        const n=Math.min(rows,h-y), t=performance.now();
+        const enc=d.createCommandEncoder();
+        const rp=enc.beginRenderPass({colorAttachments:[{view,loadOp:y===0?'clear':'load',clearValue:{r:0,g:0,b:0,a:0},storeOp:'store'}]});
+        rp.setPipeline(pipe); rp.setBindGroup(0,bg);
+        rp.setScissorRect(0,y,w,n); rp.draw(3); rp.end();
+        this.shaderProfiler.begin('tonemap strip '+stage,{y,rows:n,width:w});
+        d.queue.submit([enc.finish()]);
+        await d.queue.onSubmittedWorkDone();
+        this.checkDevice('tonemap strip '+stage);
+        const ms=performance.now()-t;
+        this.shaderProfiler.end();
+        debugEvent('export tonemap strip',{stage,y,rows:n,ms});
+        peakMs=Math.max(peakMs,ms); count++; y+=n;
+        if(ms>100) rows=Math.max(1,Math.floor(rows/2));
+        else if(ms<35) rows=Math.min(128,Math.max(1,Math.floor(131072/w)),rows+Math.max(1,Math.floor(rows/4)));
+      }
+      debugEvent('export tonemap pass complete',{stage,count,peakMs,ms:performance.now()-start});
+    }
   }
 
   /** Solid rendering: post pass (key repair + normals) over the raster, then the shading/filter/composite pass to `target`. */
@@ -1683,40 +1723,38 @@ export class FlameRenderer {
     if (solid && this.shadowCasters() > 0) this.offShadowsReady = true;
     this.writeUniforms(done / (o.fullW * o.fullH), tile, o.transparent, exportIters);
     const bpr = Math.ceil((o.tileW * 4) / 256) * 256;
-    const rb = d.createBuffer({ size: bpr * o.tileH, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-    try {
     const detailed = !o.mutationWalkers;
-    const enc = d.createCommandEncoder();
-    if (solid && this.solidOff) this.encodeSolid(enc, this.solidOff, o.tileW, o.tileH, this.solidExportPipe, this.offTex.createView(), { r: 0, g: 0, b: 0, a: 0 });
-    else this.encodeTonemap(enc, renderBG, this.exportPipeline, this.offTex.createView(), o.tileW, o.tileH, true, { r: 0, g: 0, b: 0, a: 0 });
-    let copyEnc = enc;
-    if (detailed) {
-      const started = performance.now();
-      debugEvent('export tonemap submit',{width:o.tileW,height:o.tileH,histogramBytes:this.offHistSize});
+    const striped = detailed && !solid;
+    const copyRows = striped ? Math.min(o.tileH,128,Math.max(1,Math.floor(1048576/bpr))) : o.tileH;
+    const rb = d.createBuffer({size:bpr*copyRows,usage:GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
+    try {
+    const target=this.offTex.createView();
+    const enc=d.createCommandEncoder();
+    if(striped) {
+      await this.exportTonemapStrips(renderBG,this.exportPipeline,target,o.tileW,o.tileH,o.signal);
+    } else {
+      if(solid && this.solidOff) this.encodeSolid(enc,this.solidOff,o.tileW,o.tileH,this.solidExportPipe,target,{r:0,g:0,b:0,a:0});
+      else this.encodeTonemap(enc,renderBG,this.exportPipeline,target,o.tileW,o.tileH,true,{r:0,g:0,b:0,a:0});
       d.queue.submit([enc.finish()]);
-      await d.queue.onSubmittedWorkDone();
-      this.checkDevice('export tonemap fence');
-      debugEvent('export tonemap fence',{ms:performance.now()-started});
-      copyEnc = d.createCommandEncoder();
+      if(detailed) { await d.queue.onSubmittedWorkDone(); this.checkDevice('export tonemap fence'); }
     }
-    copyEnc.copyTextureToBuffer(
-      { texture: this.offTex },
-      { buffer: rb, bytesPerRow: bpr, rowsPerImage: o.tileH },
-      { width: o.tileW, height: o.tileH },
-    );
-    this.shaderProfiler.begin('tonemap and readback',{width:o.tileW,height:o.tileH});
-    const copyStarted = performance.now();
-    d.queue.submit([copyEnc.finish()]);
-    this.checkDevice('PNG readback');
-    await rb.mapAsync(GPUMapMode.READ);
-    this.checkDevice('PNG readback');
-    if(detailed) debugEvent('export copy map complete',{ms:performance.now()-copyStarted,bytes:bpr*o.tileH});
-    const src = new Uint8Array(rb.getMappedRange());
-    const out = new Uint8ClampedArray(o.tileW * o.tileH * 4);
-    for (let y = 0; y < o.tileH; y++) {
-      out.set(src.subarray(y * bpr, y * bpr + o.tileW * 4), y * o.tileW * 4);
+    const out=new Uint8ClampedArray(o.tileW*o.tileH*4);
+    for(let y=0;y<o.tileH;y+=copyRows) {
+      if(o.signal?.aborted) throw new DOMException('Export cancelled','AbortError');
+      const n=Math.min(copyRows,o.tileH-y), t=performance.now();
+      const copy=d.createCommandEncoder();
+      copy.copyTextureToBuffer({texture:this.offTex,origin:{x:0,y,z:0}},{buffer:rb,bytesPerRow:bpr,rowsPerImage:n},{width:o.tileW,height:n});
+      this.shaderProfiler.begin('export copy strip',{y,rows:n,width:o.tileW});
+      d.queue.submit([copy.finish()]);
+      await rb.mapAsync(GPUMapMode.READ);
+      try {
+        this.checkDevice('PNG readback');
+        const src=new Uint8Array(rb.getMappedRange());
+        for(let j=0;j<n;j++) out.set(src.subarray(j*bpr,j*bpr+o.tileW*4),(y+j)*o.tileW*4);
+      } finally { rb.unmap(); }
+      this.shaderProfiler.end();
+      if(detailed) debugEvent('export copy strip complete',{y,rows:n,ms:performance.now()-t,bytes:bpr*n});
     }
-    rb.unmap();
     let nonzero = 0, alphaNonzero = 0;
     for (let i=0;i<out.length;i+=4) { if(out[i] || out[i+1] || out[i+2] || out[i+3]) nonzero++; if(out[i+3]) alphaNonzero++; }
     debugEvent('region pixel validation',{pixels:out.length/4,nonzero,alphaNonzero,transparent:!!o.transparent});
@@ -1726,9 +1764,9 @@ export class FlameRenderer {
       debugEvent('GPU export quarantined',{reason:this.lostMessage}); checkpoint();
       throw new Error(this.lostMessage);
     }
-    this.shaderProfiler.end();
     return out;
     } catch (e) {
+      if (o.signal?.aborted) throw new DOMException('Export cancelled','AbortError');
       throw new Error('Export readback: ' + (e as Error).message);
     } finally {
       rb.destroy();
