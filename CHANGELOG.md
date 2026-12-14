@@ -1,3 +1,6 @@
+## v0.2.6.8
+- Diagnostic-only export DE uniforms and native retained tile luminance histograms; no rendering math changes.
+
 ## v0.2.6.7
 - Adaptive scissored export tonemap passes and bounded texture readback strips; preserve full histogram and intermediate texture.
 
