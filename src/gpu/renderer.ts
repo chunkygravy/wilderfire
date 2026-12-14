@@ -254,7 +254,7 @@ export class FlameRenderer {
     this._exporting = v;
     const epoch = ++this.exportResumeEpoch;
     if (v) this.exportResumeFence = false;
-    if (!v && this.pendingFlame && !this.regionDepth && !this.lostMessage) { const f = this.pendingFlame; this.pendingFlame = null; this.setFlame(f); }
+    if (!v && !this.lostMessage && this.pendingFlame && !this.regionDepth && !this.lostMessage) { const f = this.pendingFlame; this.pendingFlame = null; this.setFlame(f); }
     if (!v && wasExporting && !this.lostMessage) {
       this.exportResumeFence = true;
       debugEvent('export resume drain start');
@@ -1461,7 +1461,7 @@ export class FlameRenderer {
       this.regionDepth--;
       // a flame set while the region was in flight (assistant, playback, a second import…) applies now — unless an
       // export owns the renderer (it restores the flame itself when it clears `exporting`)
-      if (!this.regionDepth && !this._exporting && this.pendingFlame) { const f = this.pendingFlame; this.pendingFlame = null; this.setFlame(f); }
+      if (!this.regionDepth && !this._exporting && !this.lostMessage && this.pendingFlame) { const f = this.pendingFlame; this.pendingFlame = null; this.setFlame(f); }
     }
   }
   /** Experimental multi-bank full-image accumulation with bounded eligibility. */
@@ -1684,20 +1684,33 @@ export class FlameRenderer {
     this.writeUniforms(done / (o.fullW * o.fullH), tile, o.transparent, exportIters);
     const bpr = Math.ceil((o.tileW * 4) / 256) * 256;
     const rb = d.createBuffer({ size: bpr * o.tileH, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    try {
+    const detailed = !o.mutationWalkers;
     const enc = d.createCommandEncoder();
     if (solid && this.solidOff) this.encodeSolid(enc, this.solidOff, o.tileW, o.tileH, this.solidExportPipe, this.offTex.createView(), { r: 0, g: 0, b: 0, a: 0 });
     else this.encodeTonemap(enc, renderBG, this.exportPipeline, this.offTex.createView(), o.tileW, o.tileH, true, { r: 0, g: 0, b: 0, a: 0 });
-    enc.copyTextureToBuffer(
+    let copyEnc = enc;
+    if (detailed) {
+      const started = performance.now();
+      debugEvent('export tonemap submit',{width:o.tileW,height:o.tileH,histogramBytes:this.offHistSize});
+      d.queue.submit([enc.finish()]);
+      await d.queue.onSubmittedWorkDone();
+      this.checkDevice('export tonemap fence');
+      debugEvent('export tonemap fence',{ms:performance.now()-started});
+      copyEnc = d.createCommandEncoder();
+    }
+    copyEnc.copyTextureToBuffer(
       { texture: this.offTex },
       { buffer: rb, bytesPerRow: bpr, rowsPerImage: o.tileH },
       { width: o.tileW, height: o.tileH },
     );
     this.shaderProfiler.begin('tonemap and readback',{width:o.tileW,height:o.tileH});
-    d.queue.submit([enc.finish()]);
-    try {
+    const copyStarted = performance.now();
+    d.queue.submit([copyEnc.finish()]);
     this.checkDevice('PNG readback');
     await rb.mapAsync(GPUMapMode.READ);
     this.checkDevice('PNG readback');
+    if(detailed) debugEvent('export copy map complete',{ms:performance.now()-copyStarted,bytes:bpr*o.tileH});
     const src = new Uint8Array(rb.getMappedRange());
     const out = new Uint8ClampedArray(o.tileW * o.tileH * 4);
     for (let y = 0; y < o.tileH; y++) {
@@ -1708,12 +1721,23 @@ export class FlameRenderer {
     for (let i=0;i<out.length;i+=4) { if(out[i] || out[i+1] || out[i+2] || out[i+3]) nonzero++; if(out[i+3]) alphaNonzero++; }
     debugEvent('region pixel validation',{pixels:out.length/4,nonzero,alphaNonzero,transparent:!!o.transparent});
     this.checkDevice('copied PNG pixels');
-    if (!o.transparent && alphaNonzero === 0) throw new Error('Invalid opaque GPU readback: all alpha values are zero');
+    if (!o.transparent && alphaNonzero === 0) {
+      this.lostMessage = 'Invalid opaque GPU readback; renderer suspended pending reload';
+      debugEvent('GPU export quarantined',{reason:this.lostMessage}); checkpoint();
+      throw new Error(this.lostMessage);
+    }
     this.shaderProfiler.end();
     return out;
     } catch (e) {
       throw new Error('Export readback: ' + (e as Error).message);
-    } finally { rb.destroy(); }
+    } finally {
+      rb.destroy();
+      if (!o.mutationWalkers) {
+        this.offTex?.destroy(); this.offTex = null;
+        this.midTex?.destroy(); this.midTex = null;
+        this.bgB = null; this.bgBExport = null;
+      }
+    }
   }
 
   /** Encode the live view's tonemap (density or solid) to `view`. */
