@@ -1,3 +1,6 @@
+## v0.2.6.9
+- Bounded raw histogram density diagnostics for retained export pixels, before tonemapping. No rendering math changes.
+
 ## v0.2.6.8
 - Diagnostic-only export DE uniforms and native retained tile luminance histograms; no rendering math changes.
 

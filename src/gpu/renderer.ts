@@ -1490,7 +1490,7 @@ export class FlameRenderer {
   async renderRegion(o: {
     fullW: number; fullH: number;
     tileX: number; tileY: number; tileW: number; tileH: number;
-    spp: number; transparent?: boolean; signal?: AbortSignal; probe?: boolean; mutationWalkers?: number;
+    spp: number; transparent?: boolean; signal?: AbortSignal; probe?: boolean; mutationWalkers?: number; statsRect?: {x:number;y:number;w:number;h:number};
     /** called between the render's chunks with the fraction of the requested samples plotted so far (0..1) */
     onProgress?: (frac: number) => void;
     shared?: {banks:GPUBuffer[];split:number;spp:number};
@@ -1568,7 +1568,7 @@ export class FlameRenderer {
   private async renderRegionInner(o: {
     fullW: number; fullH: number;
     tileX: number; tileY: number; tileW: number; tileH: number;
-    spp: number; transparent?: boolean; signal?: AbortSignal; probe?: boolean; mutationWalkers?: number;
+    spp: number; transparent?: boolean; signal?: AbortSignal; probe?: boolean; mutationWalkers?: number; statsRect?: {x:number;y:number;w:number;h:number};
     onProgress?: (frac: number) => void;
     shared?: {banks:GPUBuffer[];split:number;spp:number};
   }): Promise<Uint8ClampedArray<ArrayBuffer>> {
@@ -1726,6 +1726,35 @@ export class FlameRenderer {
         debugEvent('export histogram sample',{offset,bytes,nonzeroWords,histogramBytes:this.offHistSize});
         probe.unmap();
       } finally { probe.destroy(); }
+    }
+    if (!solid && !o.mutationWalkers && o.statsRect) {
+      const rect=o.statsRect, rowBytes=o.tileW*16;
+      const rows=Math.max(1,Math.min(64,Math.floor(1048576/rowBytes)));
+      const rb=d.createBuffer({size:rowBytes*rows,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ});
+      let count=0,empty=0,sum=0,sumSq=0,peak=0;
+      const bins=new Array<number>(34).fill(0), rgb=[0,0,0];
+      const started=performance.now();
+      try {
+        for(let y=rect.y;y<rect.y+rect.h;y+=rows) {
+          if(o.signal?.aborted)throw new DOMException('Export cancelled','AbortError');
+          const n=Math.min(rows,rect.y+rect.h-y), bytes=n*rowBytes;
+          const enc=d.createCommandEncoder();
+          enc.copyBufferToBuffer(this.offHist,y*rowBytes,rb,0,bytes);
+          d.queue.submit([enc.finish()]);
+          await rb.mapAsync(GPUMapMode.READ,0,bytes);
+          this.checkDevice('histogram statistics');
+          const words=new Uint32Array(rb.getMappedRange(0,bytes));
+          for(let j=0;j<n;j++)for(let x=rect.x;x<rect.x+rect.w;x++){
+            const i=(j*o.tileW+x)*4, v=words[i+3]/256;
+            count++;sum+=v;sumSq+=v*v;peak=Math.max(peak,v);
+            if(v===0)empty++;
+            bins[v===0?0:Math.max(1,Math.min(33,Math.floor(Math.log2(v))+9))]++;
+            for(let k=0;k<3;k++)rgb[k]+=words[i+k];
+          }
+          rb.unmap();
+        }
+        debugEvent('export raw density',{rect,tile,count,empty,totalDensity:sum,meanDensity:sum/count,meanSquareDensity:sumSq/count,peakDensity:peak,rgbSums:rgb,bins,binDefinition:'0=empty; positive=max(1,min(33,floor(log2(density))+9))',spp:done/(o.fullW*o.fullH),elapsedMs:performance.now()-started});
+      } finally {rb.destroy();}
     }
     if (solid && this.shadowCasters() > 0) this.offShadowsReady = true;
     this.writeUniforms(done / (o.fullW * o.fullH), tile, o.transparent, exportIters, !o.mutationWalkers);
