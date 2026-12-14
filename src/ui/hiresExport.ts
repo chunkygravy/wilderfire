@@ -181,6 +181,15 @@ export async function renderHiRes(renderer: FlameRenderer, flame: Flame, o: HiRe
           img.data.set(px.subarray(srcOff, srcOff + tw * 4), y * tw * 4);
         }
       }
+      // Measure retained pixels only, before JPEG/PNG encoding or external resizing.
+      const bins = new Uint32Array(256);
+      let sum=0, dark=0, peak=0;
+      for(let i=0;i<img.data.length;i+=4) {
+        const l=0.2126*img.data[i]+0.7152*img.data[i+1]+0.0722*img.data[i+2];
+        sum+=l; peak=Math.max(peak,l); if(l<1)dark++;
+        bins[Math.min(255,Math.round(l))]++;
+      }
+      debugEvent('export tile luminance',{index:n+1,pixels:tw*th,mean:sum/(tw*th),peak,dark,bins:Array.from(bins),transparent:!!o.transparent});
       ctx.putImageData(img, x0, y0);
       n++;
       debugEvent('export tile complete',{index:n,total:tiles,elapsedMs:performance.now()-tileStarted});
