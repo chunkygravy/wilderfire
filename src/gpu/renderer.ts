@@ -845,6 +845,7 @@ export class FlameRenderer {
     tile?: { tileX: number; tileY: number; fullW: number; fullH: number; tileW: number; tileH: number },
     transparent = false,
     iters = this.itersPerPass,
+    logTonemap = false,
   ) {
     const f = this.flame!;
     const os = tile ? 1 : this.oversample;
@@ -949,6 +950,12 @@ export class FlameRenderer {
     tf32[45] = 1 - Math.atan(3 * ((f.fgOpacity ?? 1) - 1)) / 1.25;
     tf32[46] = f.filterLowDensity ?? 0.025;
     tf32[47] = f.filterSharpness ?? 4;
+    if (logTonemap) {
+      const scale = tile ? tile.fullW / this.width : 1;
+      const requestedRadius = Math.round((f.deRadius ?? 1)*9*scale);
+      const filterHalf = Math.floor(Math.max(tu32[2],tu32[3],tf32[48]?Math.max(tf32[49],tf32[50],tf32[51]):0)/2);
+      debugEvent('export DE parameters',{previewW:this.width,previewH:this.height,previewCap:this.deLiveCap,fullW:fullW/os,fullH:fullH/os,tile,scale,requestedRadius,effectiveRadius:tf32[8],radiusCapped:requestedRadius>tf32[8],deRadius:f.deRadius??1,deCurve:tf32[9],filterRadius:f.filterRadius??0,filterN:tu32[2],filterNI:tu32[3],adaptive:!!tf32[48],filterHalf,requiredHalo:tf32[8]+Math.max(filterHalf,tf32[48]?1:0),spp:tf32[7],ppu:ppuOut,worldArea:tf32[16],brightness:tf32[4],gamma:tf32[5],vibrancy:tf32[6],contrast:tf32[17],lowDensityBrightness:tf32[19],gammaThreshold:tf32[15],oversample:os,solid:this.solid});
+    }
     this.device.queue.writeBuffer(this.tmBuf, 0, tu32);
 
     if (this.solid) this.writeSolidUniforms(f, w, h, os, transparent, [m00, m10, m20, m01, m11, m21, m02, m12, m22], ppu, Math.hypot(fullW, fullH), bgWords);
@@ -1721,7 +1728,7 @@ export class FlameRenderer {
       } finally { probe.destroy(); }
     }
     if (solid && this.shadowCasters() > 0) this.offShadowsReady = true;
-    this.writeUniforms(done / (o.fullW * o.fullH), tile, o.transparent, exportIters);
+    this.writeUniforms(done / (o.fullW * o.fullH), tile, o.transparent, exportIters, !o.mutationWalkers);
     const bpr = Math.ceil((o.tileW * 4) / 256) * 256;
     const detailed = !o.mutationWalkers;
     const striped = detailed && !solid;
