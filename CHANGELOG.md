@@ -1,3 +1,6 @@
+## v0.2.6.6
+- Separate export tonemap and copy fences, release export textures after readback, suspend renderer on invalid opaque readback.
+
 ## v0.2.6.5
 - Dynamic shared histogram banks, experimental 64 MiB aggregate budget, automatic eligibility and explicit opt-out.
 - Shared compute and finalization progress labels; adjusted shared dispatch calibration.
