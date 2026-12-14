@@ -1,3 +1,6 @@
+## v0.2.6.7
+- Adaptive scissored export tonemap passes and bounded texture readback strips; preserve full histogram and intermediate texture.
+
 ## v0.2.6.6
 - Separate export tonemap and copy fences, release export textures after readback, suspend renderer on invalid opaque readback.
 
