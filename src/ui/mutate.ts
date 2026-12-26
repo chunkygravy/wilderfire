@@ -37,10 +37,19 @@ export function buildMutate(app: App) {
     return r.renderRegion({ fullW: w, fullH: h, tileX: 0, tileY: 0, tileW: w, tileH: h, spp, transparent: false, probe: w === PROBE_W && h === PROBE_H && spp === PROBE_SPP, mutationWalkers: w === PROBE_W && h === PROBE_H ? 4096 : w >= 240 ? 16384 : 8192 });
   }
 
-  async function open() {
-    const base = cloneFlame(app.flame);
+  // Keep just the latest grid (canvases and their captured flame copies) for this app session.
+  // A new modal gets the existing elements, not a new GPU render.
+  let cachedContent: HTMLElement[] | undefined;
+  let activeBody: HTMLElement | undefined;
+  let closeModal: (() => void) | undefined;
+
+  function open() {
+    if (activeBody?.isConnected) return;
     const { body, close } = openModal('Mutations — click one to adopt it');
     body.closest('.modal-box')?.classList.add('mutation-modal');
+    activeBody = body;
+    closeModal = close;
+    if (cachedContent) { body.append(...cachedContent); return; }
     const tools = el('div', 'btn-row');
     const trendSel = el('select') as HTMLSelectElement;
     trendSel.title = 'Mutation trend — the kind of change every tile gets (JWildfire MutaGen\'s mutation types); All draws one at random per tile';
@@ -66,16 +75,16 @@ export function buildMutate(app: App) {
     qualitySel.onchange = () => { try { localStorage.setItem(qualityKey, qualitySel.value); } catch { /* unavailable */ } };
     tools.append(el('span', 'hint', 'Trend'), trendSel, strengthInp, strengthLbl, el('span', 'hint', 'Preview'), qualitySel, refreshBtn);
     const grid = el('div', 'mut-grid');
-    const hint = el('div', 'hint', 'Rendering…');
-    body.append(tools, grid, hint);
+    const hint = el('div', 'hint', 'Press New mutations to generate eight mutations of the current flame.');
+    cachedContent = [tools, grid, hint];
+    body.append(...cachedContent);
 
-    const doClose = close;
-
-    const centerCache = new Map<string, Uint8ClampedArray<ArrayBuffer>>();
-    let reference: ReturnType<typeof pixelize> | undefined;
     let filling = false;
     async function fill() {
-      if (filling || !grid.isConnected || app.renderer.exporting) return;
+      const renderBody = activeBody;
+      if (filling || !renderBody?.isConnected || app.renderer.exporting) return;
+      // Capture the main flame at the explicit request, not when the window opens.
+      const base = cloneFlame(app.flame);
       filling = true;
       refreshBtn.disabled = true;
       qualitySel.disabled = true;
@@ -84,6 +93,8 @@ export function buildMutate(app: App) {
       const started = performance.now();
       hint.textContent = 'Rendering…';
       grid.textContent = '';
+      let done = 0;
+      let failed = false;
       const type = trendSel.value as MutationType, strength = +strengthInp.value || 1;
       const cells: { item: HTMLElement; canvas: HTMLCanvasElement; tag: HTMLElement; flame: Flame | null; n: number }[] = [];
       for (let i = 0; i < 9; i++) {
@@ -92,31 +103,35 @@ export function buildMutate(app: App) {
         const item = el('div', 'mut-item' + (isCenter ? ' center' : ''));
         const cv = el('canvas') as HTMLCanvasElement;
         cv.width = CELL; cv.height = CELL;
-        const tag = el('span', 'mut-tag', isCenter ? 'current' : '…');
+        const tag = el('span', 'mut-tag', isCenter ? 'source' : '…');
         item.append(cv, tag);
         grid.append(item);
         cells.push({ item, canvas: cv, tag, flame: isCenter ? base : null, n: isCenter ? 0 : Math.abs(dx) + Math.abs(dy) });
       }
-      const adopt = (flame: Flame) => { if (filling) return; doClose(); app.setFlame(cloneFlame(flame)); };
+      const adopt = (flame: Flame) => {
+        if (filling || !activeBody?.isConnected || app.renderer.exporting) return;
+        closeModal?.();
+        app.setFlame(cloneFlame(flame));
+      };
       const r = app.renderer;
       debugEvent('mutation start',{quality:q.id,size:CELL,spp:SPP,type,strength});
       r.exporting = true;
       try {
         await r.releaseOffscreenBuffers();
-        // the base: its picture, and a pixelised probe the candidates are compared against
-        let basePx = centerCache.get(q.id);
-        if (!basePx) { basePx = await render(base, CELL, CELL, SPP); centerCache.set(q.id, basePx); }
+        if (!renderBody.isConnected) return;
+        // The base picture and reference probe belong to this batch's captured source.
+        const basePx = await render(base, CELL, CELL, SPP);
+        if (!renderBody.isConnected) return;
         cells[4].canvas.getContext('2d')!.putImageData(new ImageData(basePx, CELL, CELL), 0, 0);
         cells[4].item.onclick = () => adopt(base);
-        const baseRef = reference ?? (reference = pixelize(await render(base, PROBE_W, PROBE_H, PROBE_SPP), PROBE_W, PROBE_H));
-        let done = 0;
+        const baseRef = pixelize(await render(base, PROBE_W, PROBE_H, PROBE_SPP), PROBE_W, PROBE_H);
         for (const cell of cells) {
           if (cell.n === 0) continue;
-          if (!grid.isConnected) break; // modal was closed mid-render
+          if (!renderBody.isConnected) break; // modal was closed mid-render
           type Cand = { flame: Flame; applied: MutationType[] };
           let best: Cand | null = null, bestCov = -1, accepted: Cand | null = null;
           for (let iter = 0; iter < MAX_ITER && !accepted; iter++) {
-            if (!grid.isConnected) break;
+            if (!renderBody.isConnected) break;
             const cand = mutateFlameWith(base, type, strength, cell.n);
             let px: Uint8ClampedArray<ArrayBuffer>;
             try { px = await render(cand.flame, PROBE_W, PROBE_H, PROBE_SPP); } catch (e) { if (r.deviceLost) throw e; continue; } // skip invalid candidates, not device loss
@@ -125,12 +140,13 @@ export function buildMutate(app: App) {
             if (cov > MIN_DIFF_COVERAGE) accepted = cand;
             else if (cov > bestCov) { bestCov = cov; best = cand; }
           }
-          if (!grid.isConnected) break;
+          if (!renderBody.isConnected) break;
           const chosen = accepted ?? best;
           if (!chosen) continue;
           const flame = chosen.flame;
           cell.flame = flame;
           const px = await render(flame, CELL, CELL, SPP);
+          if (!renderBody.isConnected) break;
           cell.canvas.getContext('2d')!.putImageData(new ImageData(px, CELL, CELL), 0, 0);
           const names = chosen.applied.map((id) => MUTATION_TYPES.find((t) => t.id === id)?.name ?? id);
           cell.tag.textContent = names.join(' + ');
@@ -141,12 +157,14 @@ export function buildMutate(app: App) {
         }
         hint.textContent = `${done}/8 mutations · ${((performance.now() - started) / 1000).toFixed(1)} s · ${CELL}×${CELL} · ${SPP} SPP. Click a tile to adopt it.`;
       } catch (e) {
+        failed = true;
         debugEvent('mutation error',String(e));
         const message = r.deviceLost ? 'GPU device lost. Reload WilderFire to recover.' : 'Mutation render failed: ' + String(e);
         hint.textContent = message;
         toast(message, 'error');
       } finally {
         try { await r.releaseOffscreenBuffers(); } catch (e) { console.warn('Mutation cleanup:', e); }
+        if (!failed && !renderBody.isConnected && done < 8) hint.textContent = `${done}/8 mutations · Rendering stopped. Press New mutations to try again.`;
         filling = false;
         refreshBtn.disabled = false;
         qualitySel.disabled = false;
@@ -157,7 +175,6 @@ export function buildMutate(app: App) {
     }
 
     refreshBtn.onclick = fill;
-    await fill();
   }
 
   return { open };
