@@ -1,3 +1,7 @@
+## v0.2.7.0
+- Open Mutations without automatic rendering; retain the latest eight mutation thumbnails and source flame for the current app session. New Mutations explicitly generates from the current main flame.
+- Keep completed tiles after cancellation and prevent overlapping mutation jobs when reopening during cleanup.
+
 ## v0.2.6.9
 - Bounded raw histogram density diagnostics for retained export pixels, before tonemapping. No rendering math changes.
 
